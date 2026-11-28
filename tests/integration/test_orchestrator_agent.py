@@ -1351,6 +1351,52 @@ async def test_finish_done_is_refused_without_a_fresh_audit(world: dict[str, Any
     assert mission is not None and mission.status == MissionStatus.FAILED, "it never shipped"
 
 
+async def test_the_ship_gate_reads_approve_once_the_only_blocker_is_answered(
+    world: dict[str, Any],
+) -> None:
+    """Found live (sandbox PR #1): a clean audit whose only blocker the
+    orchestrator answered in accepted_findings still stamped 'request changes'
+    on the gate and the PR. The FINAL verdict counts the answer."""
+    provider: ScriptedProvider = world["provider"]
+    store: SqliteStore = world["store"]
+    question = "Should the audit verify the pull request was opened, or does the engine own it?"
+    audit = json.loads(AUDIT_CLEAN)
+    audit["blockers"] = [{"question": question}]
+    provider.route(
+        MARKER,
+        [
+            turn(
+                call("spawn_role", "v1", role="coder", step="code", brief="fix add()"),
+                call("wait", "v2"),
+            ),
+            turn(
+                call("spawn_role", "v3", role="auditor", step="audit", brief="review"),
+                call("wait", "v4"),
+            ),
+            turn(
+                call(
+                    "finish",
+                    "v5",
+                    outcome="done",
+                    summary="fixed add(); the audit's only question is engine-owned",
+                    accepted_findings=[
+                        {"finding": question, "reason": "the engine opens the PR after audit"}
+                    ],
+                )
+            ),
+        ],
+    )
+    provider.route("Fulfill the task", _coder_script("tests pass"))
+    provider.route("Find issues", _auditor_script(json.dumps(audit)))
+    task = asyncio.create_task(runner(world).run())
+    gate = await approve_next_gate(world)
+    await asyncio.wait_for(task, timeout=30)
+    assert "audit verdict: approve" in gate.question, gate.question
+    assert "request changes" not in gate.question
+    mission = await store.get_mission("mo")
+    assert mission is not None and mission.status == MissionStatus.DONE
+
+
 async def test_finish_done_needs_every_open_finding_accepted(world: dict[str, Any]) -> None:
     """A medium+ finding blocks done unless accepted_findings names it with a
     reason: no acceptance refused, partial acceptance refused, full accepted."""
