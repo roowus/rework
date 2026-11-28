@@ -458,3 +458,56 @@ def test_the_auditor_cli_view_shows_test_coverage_even_without_evidence() -> Non
     with_evidence = {**entry, "evidence": "pytest: 1 passed"}
     shown = "\n".join(_render_artifact("auditor", {"summary": "s", "coverage": [with_evidence]}))
     assert "evidence: pytest: 1 passed" in shown
+
+
+# what the coder in sandbox PR #1 actually recorded (rework-e2e-sandbox)
+RECORDED_LIVE = [
+    "python -m pytest -q  (pre-fix: 2 failed: assert -1 == 5, assert -12 == 12)",
+    "cat    test_calc.py  (add test_add_negative_and_zero)",
+    "python -m pytest -q  (pre-fix with new test: 3 failed: assert 1 == -5)",
+    "edit calc.py add(): a - b -> a + b",
+    "python -m pytest -q",
+]
+
+
+def test_recorded_commands_lose_their_notes_and_test_runs_go_first() -> None:
+    from rework.nodes.testing import runnable_test_commands
+
+    assert runnable_test_commands(RECORDED_LIVE) == [
+        "python -m pytest -q",  # notes stripped, three duplicates folded, runner first
+        "cat    test_calc.py",
+        "edit calc.py add(): a - b -> a + b",
+    ]
+    assert runnable_test_commands(["pytest -q tests/test_x.py  # the new test"]) == [
+        "pytest -q tests/test_x.py"
+    ]
+    # a project's own runner is never dropped
+    assert runnable_test_commands(["./run_tests.sh"]) == ["./run_tests.sh"]
+    assert runnable_test_commands(["", None, "  "]) == []
+
+
+async def test_the_live_recording_now_yields_a_real_verdict(tmp_path: Path) -> None:
+    """End to end on the real shape: the prose that voided the check in PR #1
+    now runs the real test, which fails for the right reason with the fix
+    reverted (it used to be 'failed for the wrong reason' three times over)."""
+    from rework.nodes.testing import runnable_test_commands
+
+    repo, base = _repo(tmp_path, REAL_TEST)
+    live = [c.replace("python -m pytest -q", CMD) for c in RECORDED_LIVE]
+    results = await verify_red_green(repo, runnable_test_commands(live), ["calc.py"], base)
+    # the real test FIRST and with a real verdict; the edit note is not a command
+    assert [r["classification"] for r in results] == [
+        "fails_for_right_reason",
+        "unverifiable",
+        "unverifiable",
+    ]
+    assert results[2]["marker"] == "not a runnable shell command"
+
+
+async def test_a_string_that_is_not_a_command_is_unverifiable_not_wrong_red(
+    tmp_path: Path,
+) -> None:
+    repo, base = _repo(tmp_path, REAL_TEST)
+    [result] = await verify_red_green(repo, ["pytest -q (oops"], ["calc.py"], base)
+    assert result["classification"] == "unverifiable"
+    assert result["marker"] == "not a runnable shell command"
