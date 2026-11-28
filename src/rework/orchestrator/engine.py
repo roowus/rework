@@ -1013,11 +1013,18 @@ class MissionRunner:
             (r for r in await self._store.list_runs(mission_id) if r.role == "auditor"),
             key=lambda r: (r.created_at, r.id),
         )
+        # the FINAL verdict counts what the mission answered: the orchestrator
+        # writes accepted_findings onto the row before the final gates run
+        row = await self._store.get_mission(mission_id)
+        accepted = list(((row.result if row else None) or {}).get("accepted_findings") or [])
         if not audits:
-            return mechanical_verdict(last_audit_artifact), ""
+            return mechanical_verdict(last_audit_artifact, accepted), ""
         final = audits[-1]
         artifact = final.artifact if final.status == RunStatus.COMPLETED else None
-        return mechanical_verdict(artifact), f" (round {len(audits)} of {len(audits)})"
+        return (
+            mechanical_verdict(artifact, accepted),
+            f" (round {len(audits)} of {len(audits)})",
+        )
 
     async def _refresh_gate_question(self, gate: Gate, question: str) -> Gate:
         """Keep a REUSED gate's question in step with the audit it asks about.
@@ -1118,7 +1125,7 @@ class MissionRunner:
             "",
         ]
         audit_artifact = (audit_run.artifact if audit_run else None) or {}
-        verdict = mechanical_verdict(audit_artifact)
+        verdict = mechanical_verdict(audit_artifact, accepted_findings)
         lines += ["## Audit", "", f"Verdict: **{verdict}** (mechanical mapping)."]
         findings = audit_artifact.get("findings", [])
         if findings:

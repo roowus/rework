@@ -1013,6 +1013,13 @@ def _render_md(runs: list[tuple[Any, dict[str, Any]]], spend: Any, mission: Any)
             else "NOT the commit the final audit reviewed"
         )
         out.append(f"- audit: {audit_note}")
+        final_audits = [a for r, a in runs if getattr(r, "role", "") == "auditor" and a]
+        if final_audits:
+            # the mission's FINAL verdict: the last audit, with the blockers
+            # the mission answered (accepted_findings) no longer forcing it.
+            # Each round below keeps its own raw verdict.
+            verdict = mechanical_verdict(final_audits[-1], result.get("accepted_findings"))
+            out.append(f"- final verdict: **{verdict}**")
         out.append("")
     superseded = set(delivered.get("superseded") or [])
     accepted_section = accepted_findings_section(result.get("accepted_findings"))

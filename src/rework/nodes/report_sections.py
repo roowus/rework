@@ -620,6 +620,47 @@ def open_blockers(audit_artifact: dict[str, Any] | None) -> list[dict[str, Any]]
     return [b for b in blockers if isinstance(b, dict)]
 
 
+_COVER_MIN_CHARS = 20  # a containment match needs a real title, not a fragment
+
+
+def covers(accepted_key: str, open_item: str) -> bool:
+    """Does an accepted_findings entry name this open finding/blocker? Exact
+    match first, then a containment match either way so a long title quoted
+    slightly differently still counts (a model quotes titles imperfectly).
+
+    Containment is deliberately strict: the excerpt must be at least
+    _COVER_MIN_CHARS long, so one vague entry ("tests", "the caller may crash")
+    cannot silently cover several unrelated findings. This is a soft matching
+    heuristic for the judgment-call path, never a bypass of `audit_problem`,
+    which is mechanical and exact."""
+    if not accepted_key:
+        return False
+    item = open_item.strip().lower()
+    if accepted_key == item:
+        return True
+    if len(accepted_key) < _COVER_MIN_CHARS:
+        return False
+    return accepted_key in item or item in accepted_key
+
+
+def unanswered_blockers(
+    audit_artifact: dict[str, Any] | None, accepted: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Open blockers that no accepted_findings entry answers (same matching rule
+    as the finish rail, rails.covers)."""
+    keys = {
+        str(a.get("finding") or "").strip().lower()
+        for a in accepted or []
+        if isinstance(a, dict) and str(a.get("reason") or "").strip()
+    }
+    keys.discard("")
+    return [
+        b
+        for b in open_blockers(audit_artifact)
+        if not any(covers(key, str(b.get("question") or "")) for key in keys)
+    ]
+
+
 def _all_findings(audit_artifact: dict[str, Any] | None) -> list[Any]:
     """Findings plus coverage findings: a vacuous test blocks like any other."""
     art = audit_artifact or {}
@@ -654,17 +695,26 @@ def accepted_findings_section(accepted: list[dict[str, Any]] | None, level: int 
     return out
 
 
-def mechanical_verdict(audit_artifact: dict[str, Any] | None) -> str:
+def mechanical_verdict(
+    audit_artifact: dict[str, Any] | None,
+    accepted: list[dict[str, Any]] | None = None,
+) -> str:
     """The truss verdict mapping, applied mechanically and FAIL-CLOSED: no
     artifact (or an empty one) is 'not audited', never 'approve'; any critical
-    finding or open blocker -> request changes; any high -> approve with fixes;
-    else approve. Open blockers count because a question the auditor could not
-    answer is unverified work, not a clean audit."""
+    finding or unanswered blocker -> request changes; any high -> approve with
+    fixes; else approve.
+
+    A blocker is a QUESTION the auditor could not settle. It stops counting
+    once `accepted` (the mission's accepted_findings: each names an item and
+    gives a reason) answers it. Found live (sandbox PR #1): a clean audit whose
+    only blocker was "should the audit check the PR was opened?", answered with
+    a reason, headlined the PR "request changes" above "No findings". A
+    critical FINDING is a defect, not a question: accepting it never clears it."""
     if not audit_artifact:
         return NOT_AUDITED
     findings = [f for f in _all_findings(audit_artifact) if isinstance(f, dict)]
     severities = {str(f.get("severity", "")).lower() for f in findings}
-    if "critical" in severities or open_blockers(audit_artifact):
+    if "critical" in severities or unanswered_blockers(audit_artifact, accepted):
         return "request changes"
     if "high" in severities:
         return "approve with fixes"

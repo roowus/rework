@@ -24,7 +24,11 @@ import re
 from typing import Any
 
 from rework.kernel.state.records import Run, RunStatus
-from rework.nodes.report_sections import blocking_findings, open_blockers
+from rework.nodes.report_sections import (  # covers lives there; rails re-exports it
+    blocking_findings,
+    covers,
+    open_blockers,
+)
 from rework.nodes.testing import handoff_tests_gap
 
 # -- which roles write code ---------------------------------------------------
@@ -262,29 +266,6 @@ def findings_problem(runs: list[Run], accepted: list[dict[str, str]]) -> str | N
         "the latest audit still has open medium-or-higher findings/blockers that "
         "accepted_findings does not cover: " + "; ".join(missing)
     )
-
-
-_COVER_MIN_CHARS = 20  # a containment match needs a real title, not a fragment
-
-
-def covers(accepted_key: str, open_item: str) -> bool:
-    """Does an accepted_findings entry name this open finding/blocker? Exact
-    match first, then a containment match either way so a long title quoted
-    slightly differently still counts (a model quotes titles imperfectly).
-
-    Containment is deliberately strict: the excerpt must be at least
-    _COVER_MIN_CHARS long, so one vague entry ("tests", "the caller may crash")
-    cannot silently cover several unrelated findings. This is a soft matching
-    heuristic for the judgment-call path, never a bypass of `audit_problem`,
-    which is mechanical and exact."""
-    if not accepted_key:
-        return False
-    item = open_item.strip().lower()
-    if accepted_key == item:
-        return True
-    if len(accepted_key) < _COVER_MIN_CHARS:
-        return False
-    return accepted_key in item or item in accepted_key
 
 
 # -- text rails ---------------------------------------------------------------
