@@ -449,6 +449,24 @@ class RunSupervisor:
                 pass
 
 
+def _without_leading_heading(text: str, title: str) -> str:
+    """Drop the text's own opening heading when it repeats the section title the
+    body already printed. Found live (sandbox PR #1): the orchestrator's summary
+    opened with '## What changed', so the PR read the heading twice, the second
+    time glued to the first line of prose."""
+    import re
+
+    stripped = text.lstrip()
+    match = re.match(r"#{1,6}\s*(.+?)\s*(?:\n|$)", stripped)
+    if match and match.group(1).strip().strip(":").lower() == title:
+        return stripped[match.end() :].lstrip()
+    # the same heading with the paragraph run into it on one line
+    inline = re.match(rf"#{{1,6}}\s*{re.escape(title)}\s*:?\s+", stripped, re.IGNORECASE)
+    if inline:
+        return stripped[inline.end() :]
+    return text
+
+
 class MissionRunner:
     """Drives one mission through its plan steps, store-derived at every loop."""
 
@@ -1109,12 +1127,13 @@ class MissionRunner:
         live: sourcing this from the coder handoff alone made PR #16 describe a
         variable rename while the mission was much bigger. Never LLM-written
         (same rule as the md report)."""
+        summary = (finish_summary or str(coder_artifact.get("summary") or ""))[:6000]
         lines: list[str] = [
             f"Produced by rework mission `{mission.id}`.",
             "",
             "## What changed",
             "",
-            (finish_summary or str(coder_artifact.get("summary") or ""))[:6000],
+            _without_leading_heading(summary, "what changed"),
             "",
         ]
         audit_artifact = (audit_run.artifact if audit_run else None) or {}
