@@ -36,7 +36,7 @@ from rework.tui.widgets.prompt import Prompt
 
 log = logging.getLogger("rework.tui")
 
-TABS = ["work", "dashboard", "gates", "library", "cost"]
+TABS = ["work", "dashboard", "gates", "library", "cost", "complaints"]
 
 # Identical errors inside this window are counted, not re-toasted (see
 # _swallow). Found live: a MarkupError storm toasted itself thousands of times.
@@ -85,6 +85,7 @@ OPTION_KEYS = {
     "pound_sign": "gates",
     "cent_sign": "library",
     "infinity": "cost",
+    "section_sign": "complaints",
 }
 # Option+a / Option+x type å / ≈ on macOS; they approve / reject on the Gates tab
 GATE_KEYS = {"å": True, "almost_equal_to": False}
@@ -121,6 +122,7 @@ def _menus() -> dict[str, list[MenuItem]]:
             MenuItem("Gates", "app.tab('gates')", "alt+3"),
             MenuItem("Library", "app.tab('library')", "alt+4"),
             MenuItem("Cost", "app.tab('cost')", "alt+5"),
+            MenuItem("Complaints", "app.tab('complaints')", "alt+6"),
             SEPARATOR,
             MenuItem("Toggle sidebar", "app.toggle_sidebar", "ctrl+b"),
         ],
@@ -160,6 +162,7 @@ class ReworkApp(App[None]):
         Binding("alt+3", "tab('gates')", show=False, priority=True),
         Binding("alt+4", "tab('library')", show=False, priority=True),
         Binding("alt+5", "tab('cost')", show=False, priority=True),
+        Binding("alt+6", "tab('complaints')", show=False, priority=True),
         Binding("ctrl+n", "new_chat", show=False, priority=True),
         Binding("ctrl+r", "refresh", show=False, priority=True),
         Binding("ctrl+b", "toggle_sidebar", show=False, priority=True),
@@ -218,6 +221,7 @@ class ReworkApp(App[None]):
     # -- layout ------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
+        from rework.tui.views.complaints import ComplaintsView
         from rework.tui.views.cost import CostView
         from rework.tui.views.dashboard import DashboardView
         from rework.tui.views.gates import GatesView
@@ -232,6 +236,7 @@ class ReworkApp(App[None]):
                 ("gates", "Gates"),
                 ("library", "Library"),
                 ("cost", "Cost"),
+                ("complaints", "Complaints"),
             ]
         )
         with ContentSwitcher(initial="view-work", id="views"):
@@ -240,6 +245,7 @@ class ReworkApp(App[None]):
             yield GatesView()
             yield LibraryView()
             yield CostView()
+            yield ComplaintsView()
         yield HintBar()
 
     def on_mount(self) -> None:
@@ -779,7 +785,7 @@ class ReworkApp(App[None]):
         self.query_one(TabBar).set_note(markup)
 
     def _paint_hints(self) -> None:
-        base = [("alt+1-5", "tabs"), ("f1", "keys"), ("esc esc", "quit")]
+        base = [("alt+1-6", "tabs"), ("f1", "keys"), ("esc esc", "quit")]
         try:
             hints = self.current.hints()
         except Exception:

@@ -251,6 +251,7 @@ async def test_tabs_by_key_and_by_click(ids: dict[str, str]) -> None:
             ("alt+3", "gates"),
             ("alt+4", "library"),
             ("alt+5", "cost"),
+            ("alt+6", "complaints"),
             ("alt+1", "work"),
         ]:
             await pilot.press(key)
@@ -279,6 +280,7 @@ async def test_alt_keys_as_a_real_macos_terminal_sends_them(ids: dict[str, str],
             ("pound_sign", "gates"),
             ("cent_sign", "library"),
             ("infinity", "cost"),
+            ("section_sign", "complaints"),
             ("inverted_exclamation_mark", "work"),
         ]:
             await pilot.press(key)

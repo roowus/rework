@@ -1612,7 +1612,13 @@ def complaints(
                 kind=ComplaintKind(kind) if kind else None,
                 limit=limit,
             )
-            return [(c.id, c.kind.value, c.source_role or "?", c.summary) for c in rows]
+            from rework.complaints import ranked
+
+            # ADR 0025: the canonical rows, loudest first (duplicates folded in)
+            return [
+                (c.id, c.kind.value, f"x{c.reports} {c.status.value}", c.summary)
+                for c in (ranked(rows) if not status else rows)
+            ]
         finally:
             await store.aclose()
 
@@ -1624,8 +1630,74 @@ def complaints(
     if not rows:
         typer.echo("no complaints")
         return
-    for cid, ckind, role, summary in rows:
-        typer.echo(f"{cid}  [{ckind}]  {role}:  {summary}")
+    for cid, ckind, count, summary in rows:
+        typer.echo(f"{cid}  [{ckind}]  {count}:  {summary}")
+
+
+def _with_store(work: Any) -> Any:
+    async def go() -> Any:
+        from rework.config import Config, open_store_from_config
+
+        store = await open_store_from_config(Config.from_env())
+        try:
+            return await work(store)
+        finally:
+            await store.aclose()
+
+    return asyncio.run(go())
+
+
+@app.command("complaints-merge")
+def complaints_merge_cmd() -> None:
+    """Fold complaints filed before matching existed into one row per problem
+    (ADR 0025): each duplicate adds a report to the first one and closes."""
+    from rework import complaints as _c
+
+    folded = _with_store(lambda store: _c.merge_existing(store))
+    if not folded:
+        typer.echo("no duplicates on file")
+        return
+    for dup, canonical in folded:
+        typer.echo(f"{dup} -> {canonical}")
+
+
+@app.command("complaints-resolve")
+def complaints_resolve_cmd(
+    complaint_id: str,
+    by: str = typer.Option(..., "--by", help="what fixed it: a commit, a PR URL, or a note"),
+    wontfix: bool = typer.Option(False, help="close it as won't fix instead"),
+) -> None:
+    """Close a complaint with what fixed it (or why not)."""
+    from rework.kernel.state.records import ComplaintStatus
+
+    async def work(store: Any) -> Any:
+        status = ComplaintStatus.WONTFIX if wontfix else ComplaintStatus.RESOLVED
+        return await store.update_complaint(complaint_id, status=status, resolution=by)
+
+    row = _with_store(work)
+    if row is None:
+        typer.secho(f"no such complaint: {complaint_id}", fg=typer.colors.RED)
+        raise typer.Exit(1)
+    typer.echo(f"{row.id}: {row.status.value} ({row.resolution})")
+
+
+@app.command("complaints-fix")
+def complaints_fix_cmd(
+    complaint_id: str,
+    repo: str | None = typer.Option(None, help="the repo to fix (URL or daemon-host path)"),
+    plan: str = typer.Option("fix-pr", help="fix-pr opens a PR; fix stops at a ship gate"),
+) -> None:
+    """Launch the mission that fixes a complaint; it closes when the mission is done."""
+    from rework import complaints as _c
+
+    try:
+        mission = _with_store(
+            lambda store: _c.launch_fix(store, complaint_id, repo=repo, plan=plan)
+        )
+    except (KeyError, ValueError) as exc:
+        typer.secho(str(exc), fg=typer.colors.RED)
+        raise typer.Exit(1) from None
+    typer.echo(f"{mission.id}: {mission.title}")
 
 
 @app.command("complaints-triage")

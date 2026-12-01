@@ -353,8 +353,23 @@ class StateStore(Protocol):
     ) -> list[Complaint]: ...
 
     async def update_complaint(
-        self, complaint_id: str, *, status: ComplaintStatus | None = None
+        self,
+        complaint_id: str,
+        *,
+        status: ComplaintStatus | None = None,
+        resolution: str | None = None,
+        issue_url: str | None = None,
+        duplicate_of: str | None = None,
     ) -> Complaint | None: ...
+
+    async def get_complaint(self, complaint_id: str) -> Complaint | None: ...
+
+    async def add_complaint_report(
+        self, complaint_id: str, evidence: list[str], *, max_evidence: int = 40
+    ) -> Complaint | None:
+        """Another filing of the same problem: +1 report, its evidence appended
+        (deduplicated, capped), last_seen_at moved. None when the row is gone."""
+        ...
 
 
 def gate_is_open(gate: Gate) -> bool:

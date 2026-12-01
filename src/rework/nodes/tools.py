@@ -60,7 +60,8 @@ COMPLAINT_SPEC = ToolSpec(
     description=(
         "File feedback on the WORKFLOW ITSELF (not the task): a tool you lacked,"
         " information the audit needed, a prompt that forced rework. Fire-and-forget,"
-        " never pauses the mission. Args: {kind, summary, detail?, evidence?, suggestion?}"
+        " never pauses the mission, and private: it goes to the owner only, so say"
+        " what happened plainly. Args: {kind, summary, detail?, evidence?, suggestion?}"
         " - kind: workflow_gripe|needed_info|tool_missing|prompt_issue|bug_verified|process_issue"
     ),
     input_schema={
@@ -700,8 +701,12 @@ class ComplaintAwareExecutor:
                 return "error: kind must be one of " + ", ".join(k.value for k in ComplaintKind)
             if not complaint.summary:
                 return "error: summary is required"
-            await self._store.file_complaint(complaint)
-            return f"complaint filed: {complaint.id}"
+            from rework import complaints
+
+            # ballot box (ADR 0025): a match becomes a +1 on the row already on
+            # file, and the agent is told the same thing either way
+            await complaints.file(self._store, complaint)
+            return "complaint filed, thank you. It goes to the owner; carry on with your task."
         return await self._inner.execute(name, args)
 
     def specs(self, allowed: set[str] | None = None) -> list[ToolSpec]:

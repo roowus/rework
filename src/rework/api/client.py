@@ -186,6 +186,22 @@ class DaemonClient:
         out = await self._post(f"/v1/library/items/{item_id}/status", {"status": status})
         return LibraryItem.model_validate(out["item"])
 
+    async def complaint_status(
+        self, complaint_id: str, status: str, resolution: str | None = None
+    ) -> Any:
+        from rework.kernel.state.records import Complaint
+
+        out = await self._post(
+            f"/v1/complaints/{complaint_id}/status", {"status": status, "resolution": resolution}
+        )
+        return Complaint.model_validate(out["complaint"])
+
+    async def complaint_fix(self, complaint_id: str, **fields: Any) -> Any:
+        from rework.kernel.state.records import Mission
+
+        out = await self._post(f"/v1/complaints/{complaint_id}/fix", fields)
+        return Mission.model_validate(out["mission"])
+
     async def mission_verb(self, mission_id: str, verb: str) -> dict[str, Any]:
         return (await self._post(f"/v1/missions/{mission_id}/{verb}"))["mission"]
 

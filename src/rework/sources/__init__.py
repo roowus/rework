@@ -76,6 +76,26 @@ PHASES = {
 }
 
 
+async def sync_complaint(store: Any, source: dict[str, Any], mission: Any) -> None:
+    """A mission launched from a complaint (ADR 0025) closes it: done records
+    what fixed it (the PR, else the pushed branch, else the mission); failed or
+    cancelled puts it back to open, so the owner still sees it."""
+    from rework.kernel.state.records import ComplaintStatus
+
+    phase = PHASES.get(mission.status.value)
+    item_id = str(source.get("item_id") or "")
+    if not item_id or phase not in ("done", "failed"):
+        return
+    if phase == "done":
+        result = mission.result or {}
+        ref = str(result.get("pr_url") or result.get("branch") or f"mission {mission.id}")
+        await store.update_complaint(
+            item_id, status=ComplaintStatus.RESOLVED, resolution=f"fixed by {ref}"
+        )
+    else:
+        await store.update_complaint(item_id, status=ComplaintStatus.OPEN)
+
+
 async def sync_status(source: dict[str, Any], status: str) -> None:
     """Show a mission's phase on the work item it came from. Best-effort and
     bounded: a tracker outage is a log line, never a mission failure."""

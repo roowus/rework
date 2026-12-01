@@ -347,7 +347,7 @@ class Daemon:
         change (ADR 0016 amendment). Derived from the rows every tick: the
         last phase synced is kept on the mission's result, so a restart neither
         repeats nor skips a sync."""
-        from rework.sources import PHASES, sync_status
+        from rework.sources import PHASES, sync_complaint, sync_status
 
         while True:
             try:
@@ -359,7 +359,11 @@ class Daemon:
                     phase = PHASES.get(mission.status.value)
                     if phase is None or result.get("source_phase") == phase:
                         continue
-                    await sync_status(source, mission.status.value)
+                    if source.get("kind") == "complaint":
+                        # the work item is a row in OUR store (ADR 0025)
+                        await sync_complaint(self._store, source, mission)
+                    else:
+                        await sync_status(source, mission.status.value)
                     await self._store.update_mission(
                         mission.id, result={**result, "source_phase": phase}
                     )
