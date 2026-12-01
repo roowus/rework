@@ -152,8 +152,10 @@ async def test_surveyor_scripted_run_yields_cited_artifact(sv_ctx: RoleBuildCtx)
     tool_text = " ".join(m["content"] for m in final["messages"] if m.get("role") == "tool")
     assert "name.upper()" in tool_text  # the read happened
     assert "app.py:2:" in tool_text  # search_code ran through the real stack
-    assert "read-only" in tool_text  # the write_file call was refused, not run
-    assert "tool 'run_command' is not available" in tool_text
+    # write_file was refused, not run: by the permission gate now (the surveyor
+    # holds `read`), before the read-only wrapper even sees it
+    assert "write_file needs the `write` permission" in tool_text
+    assert "run_command needs the `write` permission" in tool_text
     assert "root:" not in tool_text  # /etc/passwd never came back
     assert not (Path(sv_ctx.mission.repo_path or "") / "x").exists()
 

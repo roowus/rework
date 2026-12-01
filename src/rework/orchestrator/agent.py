@@ -406,6 +406,26 @@ _TOOLS: list[ToolSpec] = [
         },
     ),
     ToolSpec(
+        name="grant",
+        description=(
+            "Give a role run a permission it lacks (rework permissions: read, write, web,"
+            " library-write, or tool:<library id>), when it asked for one with a reason."
+            " You may grant what you hold yourself; anything more, and everything in the"
+            " project's manual mode, goes to the owner automatically and this call waits"
+            " for their answer. The grant applies from the run's next start (a running"
+            " role is restarted from its checkpoint to pick it up)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "permission": {"type": "string"},
+                "reason": {"type": "string", "description": "why this run needs it"},
+            },
+            "required": ["run_id", "permission", "reason"],
+        },
+    ),
+    ToolSpec(
         name="answer_escalation",
         description="Answer a role that asked you something (see its question in wait/state).",
         input_schema={
@@ -1203,6 +1223,8 @@ class MissionOrchestrator:
     async def _dispatch_role_tool(self, call_id: str, name: str, args: dict[str, Any]) -> str:
         if name == "spawn_role":
             return await self._spawn(call_id, args)
+        if name == "grant":
+            return await self._grant(call_id, args)
         if name == "wait":
             return await self._wait(args.get("minutes"))
         if name == "read_artifact":
@@ -1655,6 +1677,55 @@ class MissionOrchestrator:
                 )
             )
         return "sent"
+
+    async def _grant(self, call_id: str, args: dict[str, Any]) -> str:
+        """Grant a permission to a run (rework/permissions.py): directly when the
+        project's mode lets the orchestrator, else through an owner gate."""
+        from rework.permissions import held, known, mode_of, who_decides
+
+        run_id = str(args.get("run_id") or "")
+        permission = str(args.get("permission") or "").strip()
+        reason = str(args.get("reason") or "").strip()
+        run = await self.store.get_run(run_id)
+        if run is None or run.mission_id != self.mid:
+            raise ToolError(f"no run {run_id!r} in this mission")
+        if not known(permission):
+            raise ToolError(f"unknown permission {permission!r}")
+        if not reason:
+            raise ToolError("a reason is required (the owner may see it)")
+        settings = await self._project_budget_settings()
+        current = held(run.role, (run.context or {}).get("grants") or [], settings)
+        if permission in current:
+            return f"{run_id} already holds {permission}"
+        external = False
+        if permission.startswith("tool:") and self.r._library is not None:
+            item = await self.r._library.index.get_item(permission.split(":", 1)[1])
+            external = item is not None and item.provenance.origin.value == "external"
+        decision = who_decides(
+            permission,
+            granter_holds=held("orchestrator", (), settings),
+            mode=mode_of(settings),
+            external_tool=external,
+        )
+        if decision == "never":
+            raise ToolError(f"{permission} is never granted to an agent (the engine ships)")
+        if decision == "owner":
+            answer = await self._ask_owner(
+                call_id,
+                {
+                    "kind": "permission",
+                    "question": f"Grant `{permission}` to {run.role} run {run_id}? {reason}",
+                },
+            )
+            # answer_text renders a permission gate as "approved[: note]" or
+            # "rejected[: note]"; nothing else counts as yes
+            if not answer.startswith("owner: approved"):
+                return f"the owner did not grant {permission} to {run_id} ({answer})"
+        context = dict(run.context or {})
+        context["grants"] = sorted({*context.get("grants", []), permission})
+        await self.store.update_run(run_id, context=context)
+        await self._note(f"granted {permission} to {run_id}: {reason}")
+        return f"granted {permission} to {run_id}"
 
     async def _answer(self, run_id: str, answer: str) -> str:
         run = await self.store.get_run(run_id)

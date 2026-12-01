@@ -359,6 +359,15 @@ def make_toolloop_node(
         messages: list[dict[str, Any]] = list(state.get("messages") or [])
         turns = 0
         stop_note: str | None = None
+        # anything in the wrapper chain that lists tools from a store (the
+        # Library's callable tools) loads them before the first specs()
+        layer: Any = executor
+        for _ in range(8):
+            if hasattr(layer, "preload"):
+                await layer.preload()
+            layer = getattr(layer, "_inner", None)
+            if layer is None:
+                break
         specs = executor.specs()
         # the orchestrator may give this run a turn budget (cost control)
         run_row = await store.get_run(run_id)

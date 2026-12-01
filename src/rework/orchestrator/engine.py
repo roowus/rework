@@ -269,10 +269,19 @@ class RunSupervisor:
                 max_output_tokens=spec.budget.max_output_tokens,
             )
         base_provider = self._provider or build_provider(entry)
+        # what this run holds: role defaults, the project's override, and the
+        # grants written on the run row (rework/permissions.py)
+        from rework.permissions import held, mode_of
+
+        project_settings: dict[str, Any] = {}
+        if fresh_mission.project_id:
+            project = await self._store.get_project(fresh_mission.project_id)
+            project_settings = dict((project.settings if project else {}) or {})
+        permissions = held(run.role, (run.context or {}).get("grants") or [], project_settings)
         library_menu = ""
         if self._library is not None:
             try:
-                library_menu = await self._library.menu()
+                library_menu = await self._library.menu(permissions)
             except Exception as exc:  # the Library must never break a run
                 await self._bus.publish(
                     EventRecord(
@@ -298,6 +307,8 @@ class RunSupervisor:
             library_menu=library_menu,
             park=self._park_context(run),
             executor_factory=self.executor_factory,
+            permissions=permissions,
+            permission_mode=mode_of(project_settings),
         )
         graph = spec.build_graph(ctx)
         checkpointer, close = await self._make_checkpointer(run.id)

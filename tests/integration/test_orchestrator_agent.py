@@ -496,6 +496,77 @@ async def test_a_mission_with_no_repo_gives_the_orchestrator_no_hands(tmp_path: 
     assert "no repo" in await ws.execute("read_file", {"path": "x"})
 
 
+async def _grant_world(world: dict[str, Any], mode: str) -> None:
+    from rework.kernel.state.records import Project
+
+    store: SqliteStore = world["store"]
+    project = await store.create_project(
+        Project(name="p", settings={"permission_mode": mode, "permissions": {"coder": ["read"]}})
+    )
+    await store.update_mission("mo", project_id=project.id)
+    world["mission"] = await store.get_mission("mo")
+
+
+def _grant_script(provider: ScriptedProvider) -> None:
+    provider.route(
+        MARKER,
+        [
+            turn(
+                call("spawn_role", "g1", role="coder", step="code", brief="fix add()"),
+                call("wait", "g2"),
+            ),
+            turn(
+                call(
+                    "grant",
+                    "g3",
+                    run_id="mo:code:coder:1",
+                    permission="write",
+                    reason="it has to edit calc.py",
+                )
+            ),
+            turn(call("finish", "g4", outcome="failed", summary="grant check only")),
+        ],
+    )
+    provider.route(
+        "Fulfill the task",
+        [
+            ChatResult(
+                text="I cannot edit: tests: none", usage=Usage(input_tokens=1, output_tokens=1)
+            )
+        ],
+    )
+
+
+async def test_auto_mode_lets_the_orchestrator_grant_what_it_holds(world: dict[str, Any]) -> None:
+    await _grant_world(world, "auto")
+    _grant_script(world["provider"])
+    await asyncio.wait_for(runner(world).run(), timeout=30)
+    store: SqliteStore = world["store"]
+    run = await store.get_run("mo:code:coder:1")
+    assert run is not None and run.context.get("grants") == ["write"]
+    assert not [g for g in await store.list_gates("mo") if g.kind.value == "permission"]
+
+
+async def test_manual_mode_asks_the_owner_and_a_denial_grants_nothing(
+    world: dict[str, Any],
+) -> None:
+    await _grant_world(world, "manual")
+    _grant_script(world["provider"])
+    store: SqliteStore = world["store"]
+    task = asyncio.create_task(runner(world).run())
+    for _ in range(300):
+        gates = [g for g in await store.list_gates("mo") if g.kind.value == "permission"]
+        if gates:
+            break
+        await asyncio.sleep(0.05)
+    assert gates, "manual mode put the grant in front of the owner"
+    assert "Grant `write` to coder run mo:code:coder:1" in gates[0].question
+    await GateManager(store, InProcessEventBus(store)).decide(gates[0].id, approved=False)
+    await asyncio.wait_for(task, timeout=30)
+    run = await store.get_run("mo:code:coder:1")
+    assert run is not None and not run.context.get("grants")
+
+
 async def test_owner_cancel_stops_the_orchestrator(world: dict[str, Any]) -> None:
     """The owner cancels while the orchestrator is mid-mission (here: during
     its second model call). The next owner check must end the loop with the
