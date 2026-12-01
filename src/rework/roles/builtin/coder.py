@@ -89,7 +89,8 @@ class CoderSpec(RoleSpec):
             " change truly cannot be tested, say why in not_testable_reason."
             " End your final message with a fenced json block, exactly:"
             ' {"tests": {"added": [files], "changed": [files],'
-            ' "red_green_verified": true|false, "commands": [what you ran],'
+            ' "red_green_verified": true|false, "commands": [the exact test'
+            " commands, runnable as-is: no notes or results in them],"
             ' "result": "red then green: ...", "not_testable_reason": ""}}.'
             " A handoff with no tests block and no not_testable_reason is"
             " incomplete and will be refused.\n\n"

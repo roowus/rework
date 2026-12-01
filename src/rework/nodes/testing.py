@@ -178,6 +178,46 @@ async def _spawn(
     return await asyncio.create_subprocess_shell(command, **kwargs)
 
 
+# a recorded command followed by the coder's own note: `pytest -q  (2 failed)`
+_TRAILING_NOTE = re.compile(r"\s{2,}\(.*\)\s*$|\s+#\s.*$")
+# an entry that records an action, not a test run (`edit calc.py ...`, `cat x`)
+_TEST_RUNNER = re.compile(
+    r"\b(pytest|py\.test|unittest|tox|nox|make\s+test|npm\s+test|go\s+test|cargo\s+test)\b"
+)
+
+
+def runnable_test_commands(commands: list[Any]) -> list[str]:
+    """The commands a coder RECORDED, made runnable and ordered for the check.
+
+    Found live (sandbox PR #1): the coder recorded prose like
+    `python -m pytest -q  (pre-fix: 2 failed: assert -1 == 5)`; bash died on the
+    parentheses and every entry came back 'failed for the wrong reason', voiding
+    the check. A trailing note is stripped and duplicates fold. Nothing is
+    dropped (a project's own runner, `./run_tests.sh`, `just test`, must still
+    be checked), but entries that name a known test runner go FIRST, so the
+    bounded check (MAX_VERIFIED_TESTS) spends itself on real test runs before
+    an `edit ...` or a `cat`, which come back unverifiable."""
+    cleaned: list[str] = []
+    for raw in commands:
+        command = _TRAILING_NOTE.sub("", str(raw or "").strip()).strip()
+        if command and command not in cleaned:
+            cleaned.append(command)
+    return sorted(cleaned, key=lambda c: 0 if _TEST_RUNNER.search(c) else 1)
+
+
+async def _parses(command: str) -> bool:
+    """`bash -n`: is this even a shell command? (nothing runs)"""
+    proc = await asyncio.create_subprocess_exec(
+        "bash",
+        "-n",
+        "-c",
+        command,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    return await proc.wait() == 0
+
+
 async def verify_red_green(
     worktree: Path,
     commands: list[str],
@@ -210,6 +250,19 @@ async def verify_red_green(
             if code != 0:  # absent at base: the fix added it, so reverting removes it
                 (probe / path).unlink(missing_ok=True)
         for command in commands[:MAX_VERIFIED_TESTS]:
+            if not await _parses(command):
+                # not a command at all: no verdict on the TEST either way
+                results.append(
+                    {
+                        "command": command,
+                        "exit_code": 2,
+                        "vacuous": False,
+                        "classification": "unverifiable",
+                        "marker": "not a runnable shell command",
+                        "output": "",
+                    }
+                )
+                continue
             proc = await _spawn(command.replace(str(worktree), str(probe)), probe, env)
             try:
                 raw, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)

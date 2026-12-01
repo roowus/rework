@@ -283,7 +283,9 @@ async def red_green_notes(run_ctx: dict[str, Any], mission_id: str | None = None
     base = run_ctx.get("base_sha")
     if not (isinstance(tests, dict) and tests.get("red_green_verified") and worktree):
         return []
-    commands = [str(c) for c in tests.get("commands") or [] if str(c).strip()]
+    from rework.nodes.testing import runnable_test_commands
+
+    commands = runnable_test_commands(list(tests.get("commands") or []))
     files = fix_files(handoff_files(run_ctx))
     if not (commands and files and base):
         why = "no base_sha" if not base else "no commands" if not commands else "test-only change"
