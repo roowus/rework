@@ -102,3 +102,30 @@ def test_who_decides_a_grant_by_mode() -> None:
     assert mode_of({}) == "auto", "owner decision: no setting means auto"
     assert mode_of({"permission_mode": "MANUAL"}) == "manual"
     assert mode_of({"permission_mode": "yolo"}) == "auto"
+
+
+async def test_a_grant_to_a_live_run_takes_effect_on_its_next_turn(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Found live (rewvis, m-93f759b722e3, manual mode): a coder holding only
+    `read` asked for `write`, the owner approved, and the RUNNING coder kept its
+    read-only tools because grants applied only at the next start; the
+    orchestrator then went through 4 more coders. The gate now re-reads the run
+    row, so the next turn already has the new tools."""
+    from rework.kernel.state.records import Mission, Run
+    from rework.kernel.state.sqlite import open_sqlite
+
+    store = await open_sqlite(str(tmp_path / "s.sqlite3"))
+    try:
+        await store.create_mission(Mission(id="m", objective="x"))
+        run = await store.create_run(
+            Run(id="m:code:coder:1", mission_id="m", role="coder", step="code")
+        )
+        gate = PermissionGate(Inner(ALL), {"read"}, store=store, run_id=run.id)
+        assert "edit_file" not in {s.name for s in gate.specs()}
+        assert await gate.refresh() is False, "nothing granted yet"
+        await store.update_run(run.id, context={"grants": ["write", "ship"]})
+        assert await gate.refresh() is True
+        assert "write" in gate.permissions and "ship" not in gate.permissions
+        assert "edit_file" in {s.name for s in gate.specs()}
+        assert await gate.execute("edit_file", {}) == "ran edit_file"
+    finally:
+        await store.aclose()

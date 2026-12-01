@@ -98,7 +98,7 @@ class RoleBuildCtx(BaseModel):
         from rework.permissions import PermissionGate, held
 
         perms = self.permissions or held(self.run.role)
-        return PermissionGate(executor, perms)
+        return PermissionGate(executor, perms, store=self.store, run_id=self.run.id)
 
     def make_executor(self, workdir: Path) -> Any:
         """Build a run's executor through the injected factory, defaulting to

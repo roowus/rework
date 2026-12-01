@@ -432,6 +432,18 @@ def make_toolloop_node(
                     }
                 )
             _compact(messages)
+            # a permission granted to this LIVE run (the orchestrator, or the
+            # owner at a gate) takes effect on the very next turn
+            if hasattr(executor, "refresh") and await executor.refresh():
+                specs = executor.specs()
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "[permission granted: you now hold "
+                        + ", ".join(sorted(getattr(executor, "permissions", ()) or ()))
+                        + ". The new tools are available from this turn.]",
+                    }
+                )
             live = current["entry"]
             result = await current["provider"].complete(
                 ChatRequest(

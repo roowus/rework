@@ -567,6 +567,101 @@ async def test_manual_mode_asks_the_owner_and_a_denial_grants_nothing(
     assert run is not None and not run.context.get("grants")
 
 
+async def test_a_coder_granted_write_while_running_edits_in_the_same_run(
+    world: dict[str, Any],
+) -> None:
+    """The live fix for m-93f759b722e3: one coder, read-only at the start, asks,
+    is granted write, and finishes the edit itself (no replacement coders)."""
+    await _grant_world(world, "auto")
+    provider: ScriptedProvider = world["provider"]
+    store: SqliteStore = world["store"]
+    provider.route(
+        MARKER,
+        [
+            turn(
+                call("spawn_role", "w1", role="coder", step="code", brief="fix add()"),
+                call("wait", "w2"),
+            ),
+            turn(
+                call(
+                    "grant",
+                    "w3",
+                    run_id="mo:code:coder:1",
+                    permission="write",
+                    reason="it must edit calc.py",
+                ),
+                call(
+                    "answer_escalation",
+                    "w4",
+                    run_id="mo:code:coder:1",
+                    answer="granted: you hold write now",
+                ),
+                call("wait", "w5"),
+            ),
+            turn(
+                call("spawn_role", "w6", role="auditor", step="audit", brief="review"),
+                call("wait", "w7"),
+            ),
+            turn(call("finish", "w8", outcome="done", summary="add() fixed by one coder")),
+        ],
+    )
+    provider.route(
+        "Fulfill the task",
+        [
+            ChatResult(
+                text="I need to edit",
+                tool_calls=[
+                    ToolCall(
+                        id="k1",
+                        name="ask_orchestrator",
+                        arguments={
+                            "question": "I need write to edit calc.py",
+                            "kind": "permission",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=5, output_tokens=5),
+            ),
+            ChatResult(
+                text="editing",
+                tool_calls=[
+                    ToolCall(
+                        id="k2",
+                        name="edit_file",
+                        arguments={"path": "calc.py", "old": "return a - b", "new": "return a + b"},
+                    )
+                ],
+                usage=Usage(input_tokens=5, output_tokens=5),
+            ),
+            ChatResult(
+                text="fixed. tests: done\n```json\n"
+                + json.dumps(
+                    {
+                        "tests": {
+                            "added": [],
+                            "changed": [],
+                            "red_green_verified": False,
+                            "commands": [],
+                            "result": "",
+                            "not_testable_reason": "scripted test",
+                        }
+                    }
+                )
+                + "\n```",
+                usage=Usage(input_tokens=5, output_tokens=5),
+            ),
+        ],
+    )
+    provider.route("Find issues", _auditor_script(AUDIT_CLEAN))
+    task = asyncio.create_task(runner(world).run())
+    await approve_next_gate(world)
+    await asyncio.wait_for(task, timeout=30)
+    runs = [r for r in await store.list_runs("mo") if r.role == "coder"]
+    assert [r.id for r in runs] == ["mo:code:coder:1"], "one coder, no replacements"
+    art = runs[0].artifact or {}
+    assert "return a + b" in str(art.get("diff")), "the SAME run made the edit after the grant"
+
+
 async def test_owner_cancel_stops_the_orchestrator(world: dict[str, Any]) -> None:
     """The owner cancels while the orchestrator is mid-mission (here: during
     its second model call). The next owner check must end the loop with the

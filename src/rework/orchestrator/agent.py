@@ -412,8 +412,9 @@ _TOOLS: list[ToolSpec] = [
             " library-write, or tool:<library id>), when it asked for one with a reason."
             " You may grant what you hold yourself; anything more, and everything in the"
             " project's manual mode, goes to the owner automatically and this call waits"
-            " for their answer. The grant applies from the run's next start (a running"
-            " role is restarted from its checkpoint to pick it up)."
+            " for their answer. A RUNNING role gets the new tools on its next turn: do not"
+            " spawn a replacement, and answer its question (answer_escalation) after the"
+            " grant so it carries on."
         ),
         input_schema={
             "type": "object",

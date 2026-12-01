@@ -142,10 +142,45 @@ class PermissionGate:
     its permissions cover. A call to anything else says which permission it
     needs and how to ask for it, instead of failing blind."""
 
-    def __init__(self, inner: Any, permissions: Iterable[str]) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        permissions: Iterable[str],
+        *,
+        store: Any = None,
+        run_id: str | None = None,
+    ) -> None:
         self._inner = inner
         self.permissions = frozenset(permissions)
         self._allowed = tools_for(self.permissions)
+        # a grant lands on the run row while the run is LIVE (found live: a
+        # coder asked for write, was granted it, and kept running without it
+        # because grants only applied at the next start, so the orchestrator
+        # thrashed through 4 more coders). refresh() re-reads the row.
+        self._store = store
+        self._run_id = run_id
+
+    async def refresh(self) -> bool:
+        """Pick up grants written on the run row since the run started.
+        True when the permissions changed (the caller re-lists the tools)."""
+        if self._store is None or self._run_id is None:
+            return False
+        run = await self._store.get_run(self._run_id)
+        granted = (
+            {g for g in ((run.context or {}).get("grants") or []) if known(g) and g != "ship"}
+            if run is not None
+            else set()
+        )
+        merged = frozenset(self.permissions | granted)
+        if merged == self.permissions:
+            return False
+        self.permissions = merged
+        self._allowed = tools_for(merged)
+        return True
+
+    async def preload(self) -> Any:
+        await self.refresh()
+        return self
 
     def allows(self, name: str) -> bool:
         if name in self._allowed:
