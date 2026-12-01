@@ -90,7 +90,14 @@ async def test_relative_cd_is_left_alone(workdir: Path) -> None:
 
 async def test_specs_filtered_by_allowed(workdir: Path) -> None:
     ex = LocalExecutor(workdir)
-    assert {s.name for s in ex.specs()} == {"read_file", "list_dir", "run_command"}
+    assert {s.name for s in ex.specs()} == {
+        "read_file",
+        "list_dir",
+        "edit_file",
+        "write_file",
+        "run_command",
+        "search_code",
+    }
     assert [s.name for s in ex.specs({"read_file"})] == ["read_file"]
 
 
