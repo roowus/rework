@@ -18,42 +18,30 @@ from typing import Any, Protocol
 from rework.kernel.llm.types import ToolSpec
 from rework.kernel.state.records import Complaint, ComplaintKind
 from rework.kernel.state.store import StateStore
+from rework.nodes.file_tools import FILE_TOOL_SPECS, SEARCH_SPEC, cap_output
+from rework.nodes.file_tools import FILE_TOOLS as FILE_TOOL_NAMES
 
 # tools every role gets; RoleSpec.tool_pack narrows via `allowed`
-BUILTIN_TOOLS: list[ToolSpec] = [
-    ToolSpec(
-        name="read_file",
-        description="Read a file inside the workspace. Args: {path}",
-        input_schema={
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "required": ["path"],
-        },
+RUN_COMMAND_SPEC = ToolSpec(
+    name="run_command",
+    description=(
+        "Run a shell command inside the workspace (git, tests, builds). Output past"
+        " 16k characters keeps its head and tail with a note; narrow the command to"
+        " see the middle. Args: {command, timeout_seconds?}"
     ),
-    ToolSpec(
-        name="list_dir",
-        description="List a directory inside the workspace. Args: {path}",
-        input_schema={
-            "type": "object",
-            "properties": {"path": {"type": "string", "default": "."}},
+    input_schema={
+        "type": "object",
+        "properties": {
+            "command": {"type": "string"},
+            "timeout_seconds": {"type": "integer", "default": 120},
         },
-    ),
-    ToolSpec(
-        name="run_command",
-        description=(
-            "Run a shell command inside the workspace (grep/rg, git, tests, builds)."
-            " Args: {command, timeout_seconds?}"
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "command": {"type": "string"},
-                "timeout_seconds": {"type": "integer", "default": 120},
-            },
-            "required": ["command"],
-        },
-    ),
-]
+        "required": ["command"],
+    },
+)
+
+
+# tools every role gets (wrappers add ask/complaint/library/web on top)
+BUILTIN_TOOLS: list[ToolSpec] = [*FILE_TOOL_SPECS, RUN_COMMAND_SPEC, SEARCH_SPEC]
 
 COMPLAINT_SPEC = ToolSpec(
     name="file_complaint",
@@ -150,7 +138,9 @@ _LEADING_CD = re.compile(r"^\s*cd\s+(?P<path>'[^']*'|\"[^\"]*\"|[^\s;&|]+)")
 # the container one: they cannot change anything, they work before a container
 # has started, and the read is the same bytes either way. One jail, defined
 # once, so a bug in it is fixed once (ADR 0014).
-FILE_TOOLS = frozenset({"read_file", "list_dir"})
+# answered on the host by nodes/file_tools.py for every executor (Docker too:
+# the worktree is bind-mounted, so a host-side read or edit IS the run's file)
+FILE_TOOLS = FILE_TOOL_NAMES | {"list_dir"}
 
 
 def jail_path(workdir: Path, path_str: str) -> Path:
@@ -160,23 +150,58 @@ def jail_path(workdir: Path, path_str: str) -> Path:
     return candidate
 
 
+async def search_code(executor: Any, workdir: Path, args: dict[str, Any]) -> str:
+    """search_code for a role WITH a shell: the read-only roles' exact argv
+    (ripgrep, grep fallback) run through the executor's own run_command, so the
+    sandbox and environment are the role's. Same line cap, said when it cuts."""
+    import shlex
+    import shutil
+
+    from rework.nodes.readonly import (
+        DEFAULT_MAX_LINES,
+        ToolRefused,
+        build_search_argv,
+        cap_lines,
+    )
+
+    try:
+        argv = build_search_argv(workdir, args, have_rg=shutil.which("rg") is not None)
+    except ToolRefused as exc:
+        return f"error: {exc}"
+    try:
+        limit = max(1, min(1000, int(args.get("max_results") or DEFAULT_MAX_LINES)))
+    except (TypeError, ValueError):
+        return "error: max_results must be an integer"
+    out = await executor.execute(
+        "run_command", {"command": shlex.join(argv), "timeout_seconds": 60}
+    )
+    return cap_lines(out, limit)
+
+
 async def read_side(name: str, workdir: Path, args: dict[str, Any]) -> str:
-    """`read_file` and `list_dir`, jailed to `workdir`."""
+    """The file tools (read_file, list_dir, edit_file, write_file), jailed to
+    `workdir`. Shared by every executor (nodes/file_tools.py holds the rules)."""
+    from rework.nodes import file_tools
+
+    if name == "list_dir":
+        path = jail_path(workdir, str(args.get("path", ".")))
+        return await asyncio.to_thread(file_tools.list_entries, path)
+    path = jail_path(workdir, str(args["path"]))
     if name == "read_file":
-        path = jail_path(workdir, str(args["path"]))
-        text = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-        lines = text.splitlines()
-        head = lines[:2000]
-        note = f"\n... ({len(lines) - 2000} more lines)" if len(lines) > 2000 else ""
-        return "\n".join(head) + note
-    path = jail_path(workdir, str(args.get("path", ".")))
-    entries = await asyncio.to_thread(sorted, path.iterdir())
-    rendered = []
-    for entry in entries[:500]:
-        kind = "d" if entry.is_dir() else "f"
-        size = entry.stat().st_size if entry.is_file() else ""
-        rendered.append(f"{kind} {entry.name} {size}".rstrip())
-    return "\n".join(rendered) or "(empty)"
+        return await asyncio.to_thread(
+            file_tools.read_numbered, path, args.get("offset"), args.get("limit")
+        )
+    if name == "edit_file":
+        return await asyncio.to_thread(
+            file_tools.edit,
+            path,
+            str(args["old"]),
+            str(args["new"]),
+            bool(args.get("replace_all")),
+        )
+    if name == "write_file":
+        return await asyncio.to_thread(file_tools.write, path, str(args["content"]))
+    raise ValueError(f"unknown file tool {name!r}")
 
 
 class LocalExecutor:
@@ -274,25 +299,33 @@ class LocalExecutor:
                     env=proc_env,
                 )
                 mark = _register_command(proc.pid, command)
+                # read as it arrives: a timed-out communicate() abandons what it
+                # had read, so a hung command used to return "partial output"
+                # with nothing in it (same fix as git_ops._run)
+                chunks: list[bytes] = []
+
+                async def drain() -> None:
+                    assert proc.stdout is not None
+                    while chunk := await proc.stdout.read(65536):
+                        chunks.append(chunk)
+
                 try:
-                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+                    await asyncio.wait_for(asyncio.gather(drain(), proc.wait()), timeout=timeout)
+                    out = b"".join(chunks)
                 except TimeoutError:
                     rest = await _kill_tree(proc)
                     mark.unlink(missing_ok=True)
+                    partial = cap_output((b"".join(chunks) + rest).decode(errors="replace"))
                     return (
                         f"(timeout after {timeout:.0f}s; the command and its children were "
-                        f"killed) partial output:\n{rest.decode(errors='replace')[:4000]}"
+                        f"killed) partial output:\n{partial or '(none)'}"
                     )
                 mark.unlink(missing_ok=True)
-                text = out.decode(errors="replace")
-                if len(text) > 8000:
-                    text = (
-                        text[:4000]
-                        + f"\n... ({len(text) - 8000} chars truncated) ...\n"
-                        + text[-4000:]
-                    )
+                text = cap_output(out.decode(errors="replace"))
                 return f"(exit {proc.returncode})\n{text or '(no output)'}"
-            raise KeyError(f"unknown tool {name!r}")
+            if name == "search_code":
+                return await search_code(self, self._workdir, args)
+            return f"error: unknown tool {name!r}"
         except KeyError as exc:
             return f"error: missing argument {exc}"
         except (ValueError, OSError) as exc:

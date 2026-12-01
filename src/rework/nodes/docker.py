@@ -104,7 +104,11 @@ class DockerExecutor:
                 return await self._run_in_container(
                     str(args["command"]), float(args.get("timeout_seconds", 120))
                 )
-            raise KeyError(f"unknown tool {name!r}")
+            if name == "search_code":
+                from rework.nodes.tools import search_code
+
+                return await search_code(self, self._workdir, args)
+            return f"error: unknown tool {name!r}"
         except KeyError as exc:
             return f"error: missing argument {exc}"
         except (ValueError, OSError) as exc:
@@ -236,9 +240,9 @@ class DockerExecutor:
             await self._docker_exec("kill", name, limit_s=30)
             self._container = None
             return f"(timeout after {limit_s:.0f}s; the sandboxed command was killed)"
-        text = out.decode(errors="replace")
-        if len(text) > 8000:
-            text = text[:4000] + "\n... (truncated) ...\n" + text[-4000:]
+        from rework.nodes.file_tools import cap_output
+
+        text = cap_output(out.decode(errors="replace"))
         return f"(exit {proc.returncode})\n{text or '(no output)'}"
 
     async def _docker_exec(self, *args: str, limit_s: float = 60) -> tuple[int, str]:

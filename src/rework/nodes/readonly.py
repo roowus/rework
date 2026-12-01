@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from rework.kernel.llm.types import ToolSpec
+from rework.nodes.file_tools import SEARCH_SPEC
 from rework.nodes.tools import ToolExecutor
 
 # the single hard list of tools a read-only role may use
@@ -72,28 +73,7 @@ HELP = (
 )
 
 _OWN_SPECS: tuple[ToolSpec, ...] = (
-    ToolSpec(
-        name="search_code",
-        description=(
-            "Search file contents in the workspace (ripgrep, or grep when rg is not"
-            " installed). Returns path:line:text. Read-only. Args: {pattern, path?,"
-            " glob?, fixed?, max_results?}"
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "pattern": {"type": "string", "description": "text or regex to find"},
-                "path": {"type": "string", "description": "relative file or directory"},
-                "glob": {
-                    "type": "string",
-                    "description": "file-name pattern, e.g. *.py (no ** ! {} or /)",
-                },
-                "fixed": {"type": "boolean", "description": "literal text, not a regex"},
-                "max_results": {"type": "integer", "description": "max lines returned"},
-            },
-            "required": ["pattern"],
-        },
-    ),
+    SEARCH_SPEC,
     ToolSpec(
         name="repo_tree",
         description=(
@@ -359,7 +339,12 @@ class ReadOnlyExecutor:
             if name in ("read_file", "list_dir"):
                 default = "." if name == "list_dir" else None
                 rel = jail_relative(self._workdir, args.get("path"), default=default)
-                return await self._inner.execute(name, {"path": rel})
+                forwarded: dict[str, Any] = {"path": rel}
+                if name == "read_file":  # page through a big file (offset/limit)
+                    for key in ("offset", "limit"):
+                        if args.get(key) is not None:
+                            forwarded[key] = args[key]
+                return await self._inner.execute(name, forwarded)
             if name == "search_code":
                 argv = build_search_argv(
                     self._workdir, args, have_rg=shutil.which("rg") is not None
