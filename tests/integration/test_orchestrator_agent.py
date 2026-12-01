@@ -386,6 +386,116 @@ async def test_a_paused_mission_touches_nothing_after_a_restart(world: dict[str,
     assert (await store.get_mission("mo")).status == MissionStatus.DONE
 
 
+async def test_the_orchestrator_checks_and_edits_itself_and_its_edit_is_audited(
+    world: dict[str, Any],
+) -> None:
+    """Owner decision 2026-11-30: the orchestrator has its own hands (read,
+    search, edit in its own worktree) for short checks and steering, and an
+    edit it makes is a CHANGE: committed as a handoff, refused at finish until
+    an auditor reviews that commit, and wired to the auditor like a coder's."""
+    provider: ScriptedProvider = world["provider"]
+    store: SqliteStore = world["store"]
+    provider.route(
+        MARKER,
+        [
+            # verify the bug itself before deciding anything
+            turn(call("read_file", "e1", path="calc.py")),
+            turn(call("search_code", "e2", pattern="return a - b")),
+            # a one-token fix: the orchestrator makes it
+            turn(call("edit_file", "e3", path="calc.py", old="return a - b", new="return a + b")),
+            turn(call("finish", "e4", outcome="done", summary="fixed add() myself")),
+            # refused (unaudited edit): spawn the auditor on the edit
+            turn(
+                call("spawn_role", "e5", role="auditor", step="audit", brief="review the fix"),
+                call("wait", "e6"),
+            ),
+            turn(
+                call(
+                    "finish",
+                    "e7",
+                    outcome="done",
+                    summary="add() fixed by the orchestrator and audited",
+                )
+            ),
+        ],
+    )
+    provider.route("Find issues", _auditor_script(AUDIT_CLEAN))
+    task = asyncio.create_task(runner(world).run())
+    await approve_next_gate(world)
+    await asyncio.wait_for(task, timeout=30)
+
+    runs = {r.role: r for r in await store.list_runs("mo")}
+    edit = runs["orchestrator-edit"]
+    art = edit.artifact or {}
+    assert art.get("kind") == "coder_handoff" and art.get("commit")
+    assert "return a + b" in str(art.get("diff")) and art.get("changed_files") == ["calc.py"]
+    assert "return a + b" in str(runs["auditor"].context.get("diff")), "the audit saw the edit"
+
+    results = [
+        m.body.get("content", "")
+        for m in await store.chat_messages(orchestrator_chat_id("mo"))
+        if m.role == "tool"
+    ]
+    assert any("def add(a, b):" in r and "\t" in r for r in results), "it read with line numbers"
+    assert any("calc.py:" in r for r in results), "it searched"
+    assert any("an auditor must review" in r for r in results), "its edit became a handoff"
+    assert any("unaudited" in r or ("audit" in r and "error" in r) for r in results), (
+        "finish was refused until the audit"
+    )
+    mission = await store.get_mission("mo")
+    assert mission is not None and mission.status == MissionStatus.DONE
+    delivered = (mission.result or {}).get("deliverable") or {}
+    assert delivered.get("run") == edit.id and delivered.get("audited") is True
+    # the real repo is untouched: the edit lives on its own branch
+    assert "a - b" in (Path(world["mission"].repo_path) / "calc.py").read_text()
+
+
+async def test_a_coder_after_an_orchestrator_edit_continues_its_branch(
+    world: dict[str, Any],
+) -> None:
+    """One branch of work: the orchestrator's committed edit is the newest
+    handoff, so the next coder starts from it instead of from scratch."""
+    provider: ScriptedProvider = world["provider"]
+    store: SqliteStore = world["store"]
+    provider.route(
+        MARKER,
+        [
+            turn(call("write_file", "c1", path="NOTES.md", content="checked add()\n")),
+            turn(
+                call("spawn_role", "c2", role="coder", step="code", brief="fix add()"),
+                call("wait", "c3"),
+            ),
+            turn(
+                call("spawn_role", "c4", role="auditor", step="audit", brief="review"),
+                call("wait", "c5"),
+            ),
+            turn(call("finish", "c6", outcome="done", summary="add() fixed on one branch")),
+        ],
+    )
+    provider.route("Fulfill the task", _coder_script("tests pass"))
+    provider.route("Find issues", _auditor_script(AUDIT_CLEAN))
+    task = asyncio.create_task(runner(world).run())
+    await approve_next_gate(world)
+    await asyncio.wait_for(task, timeout=30)
+    runs = {r.role: r for r in await store.list_runs("mo")}
+    edit_branch = (runs["orchestrator-edit"].artifact or {}).get("branch")
+    assert runs["coder"].context.get("continue_branch") == edit_branch
+    diff = str((runs["coder"].artifact or {}).get("diff"))
+    assert "NOTES.md" in diff and "return a + b" in diff, "both changes, one branch"
+
+
+async def test_a_mission_with_no_repo_gives_the_orchestrator_no_hands(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from rework.orchestrator.workspace_tools import OrchestratorWorkspace
+
+    ws = OrchestratorWorkspace(
+        SimpleNamespace(_workroot=tmp_path), SimpleNamespace(id="m-x", repo_path=None)
+    )
+    assert not ws.available
+    assert "no repo" in await ws.execute("read_file", {"path": "x"})
+
+
 async def test_owner_cancel_stops_the_orchestrator(world: dict[str, Any]) -> None:
     """The owner cancels while the orchestrator is mid-mission (here: during
     its second model call). The next owner check must end the loop with the

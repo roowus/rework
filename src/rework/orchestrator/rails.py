@@ -36,7 +36,9 @@ from rework.nodes.testing import handoff_tests_gap
 # The harness (ADR 0015) leaves the same `coder_handoff` as the coder, so every
 # place that used to look for role == "coder" must look for this instead: the
 # audit rail, the auto-wiring, the continue-branch scan and the ship picker.
-WRITING_ROLES = frozenset({"coder", "harness"})
+# "orchestrator-edit": the orchestrator's own edits, committed as a handoff so
+# they are audited like a coder's (orchestrator/workspace_tools.py)
+WRITING_ROLES = frozenset({"coder", "harness", "orchestrator-edit"})
 
 # The artifact a code-writing role leaves (roles/builtin/coding.py). Consumers
 # look a producer up by THIS, not by role name: a new code-writing role that
@@ -234,10 +236,14 @@ def audit_problem(runs: list[Run], plan: dict[str, Any] | None) -> str | None:
                 f"coder {after[-1].id} ({after[-1].status}) ran after the last completed "
                 f"audit {last_audit.id}: those changes are unaudited"
             )
-    if coders:
-        gap = handoff_tests_gap(coders[-1].artifact)
+    # the tests discipline is a CODER's (red-green, written up in its handoff);
+    # an orchestrator edit is a trivial fix with no tests block of its own, and
+    # the audit this rule already required is what runs the tests over it
+    tested = [r for r in coders if r.role != "orchestrator-edit"]
+    if tested:
+        gap = handoff_tests_gap(tested[-1].artifact)
         if gap:
-            return f"coder {coders[-1].id} handoff is incomplete on tests: {gap}"
+            return f"coder {tested[-1].id} handoff is incomplete on tests: {gap}"
     return None
 
 
