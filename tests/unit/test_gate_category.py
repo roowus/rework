@@ -80,7 +80,7 @@ def test_the_refusal_does_not_complete_the_mission() -> None:
 
     from rework.orchestrator.agent import MissionOrchestrator
 
-    source = inspect.getsource(MissionOrchestrator._dispatch)
+    source = inspect.getsource(MissionOrchestrator._dispatch_role_tool)
     assert source.index("_gate_ask(") < source.index("self.finished = (outcome")
 
 

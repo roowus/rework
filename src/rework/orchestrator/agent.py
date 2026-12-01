@@ -223,8 +223,19 @@ PLAYBOOKS: dict[str, str] = {
 
 RULES = """\
 How you work:
-- You only orchestrate. Never do the mission's work yourself: every investigation,
-  code change, test run and review is a role you spawn.
+- You are the manager: delegate. Every investigation, code change and review of
+  real size is a role you spawn; roles are where the work is done, audited and
+  paid for. You also have your own hands, in a worktree of the mission repo that
+  always holds the newest handoff: read_file, search_code, list_dir, run_command,
+  edit_file, write_file. Use them ONLY for short checks and steering: confirm or
+  refute a role's claim before you rely on it, reproduce a reported failure,
+  look up the one fact a brief needs, fix a trivial slip a coder left (a typo, a
+  missed import). If a fix would take more than a few edits, spawn a coder.
+- Your own edits are a change like any other: they are committed as a handoff
+  the moment you call another tool, and an auditor must review them before you
+  can finish (the engine refuses finish until it has).
+- A role's question (an escalation) that needs research is work: you may spawn an
+  investigator to find the answer, then answer_escalation with it.
 - Roles run asynchronously and report back when they finish. Call `wait` to block
   until something happens. Check in on a running role (`check_in`) only when the
   work is hard or failure-prone; for easy work just wait for the handoff.
@@ -691,7 +702,13 @@ class MissionOrchestrator:
         self._providers: dict[str, Any] = {}
         # built once per orchestrator: the model-policy text is rendered from
         # config and the system prompt stays byte-stable for prompt caching
-        self.tools = [render_tool(t) for t in orchestrator_tools()]
+        from rework.orchestrator.workspace_tools import OrchestratorWorkspace
+
+        # its own hands (owner decision 2026-11-30): read/search/run/edit in its
+        # own worktree, for short checks and steering; edits are audited
+        self.workspace = OrchestratorWorkspace(runner, mission)
+        own = self.workspace.specs() if self.workspace.available else []
+        self.tools = [render_tool(t) for t in orchestrator_tools()] + own
 
     def _usable(self) -> list[Any]:
         """Catalog entries this daemon can actually call (real ones first)."""
@@ -1160,6 +1177,30 @@ class MissionOrchestrator:
     # -- tools ---------------------------------------------------------------
 
     async def _dispatch(self, call_id: str, name: str, args: dict[str, Any]) -> str:
+        from rework.orchestrator.workspace_tools import OWN_TOOL_NAMES
+
+        if name in OWN_TOOL_NAMES:
+            return await self.workspace.execute(name, args)
+        if name != "wait" and self.workspace.dirty:
+            # its edits become a handoff BEFORE anything else looks at the runs:
+            # a spawned auditor then gets their diff, and finish sees them
+            committed = await self.workspace.commit_edits()
+            if committed is not None:
+                # its own commit is not news to wait for: never wake on it
+                self.seen[committed.id] = committed.status.value
+                note = (
+                    f"[your edits were committed as {committed.id} "
+                    f"({str((committed.artifact or {}).get('commit'))[:10]}); an auditor "
+                    "must review them before you can finish]"
+                )
+                try:
+                    result = await self._dispatch_role_tool(call_id, name, args)
+                except ToolError as exc:  # a refusal must still carry the note
+                    raise ToolError(f"{note} {exc}") from exc
+                return f"{note}\n{result}"
+        return await self._dispatch_role_tool(call_id, name, args)
+
+    async def _dispatch_role_tool(self, call_id: str, name: str, args: dict[str, Any]) -> str:
         if name == "spawn_role":
             return await self._spawn(call_id, args)
         if name == "wait":

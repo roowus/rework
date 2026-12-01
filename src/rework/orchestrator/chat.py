@@ -54,6 +54,9 @@ Ground rules:
   independently), call propose_mission once per piece and add one line saying
   why they are separate. Each one becomes its own mission, so they launch (and
   fail) independently.
+- A LIST of separate items (bugs, issues, requests: one per line or bullet) is
+  one proposal per item, unless two items are really the same change. Say which
+  you merged and why.
 - Keep ONE mission when the work is one coherent change, even if it touches
   several files. Never split just to split.
 - If the owner changes their mind mid-conversation, update the proposal: a turn
