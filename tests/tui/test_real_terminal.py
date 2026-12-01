@@ -152,7 +152,7 @@ class Term:
 @pytest.fixture
 def hanging_db_env(tmp_path: Path) -> dict[str, str]:
     srv, port = _black_hole()
-    env = dict(os.environ)
+    env = dict(os.environ)  # already isolated from ~/.rework targets (conftest)
     env.update(
         TERM="xterm-256color",
         REWORK_DB=f"postgresql://u:p@127.0.0.1:{port}/rework",
@@ -220,7 +220,7 @@ async def seeded_terminal_env(tmp_path: Path) -> dict[str, str]:
 
     db = str(tmp_path / "tui.sqlite3")
     await seed(db, history_days=20)
-    env = dict(os.environ)
+    env = dict(os.environ)  # already isolated from ~/.rework targets (conftest)
     env.update(
         TERM="xterm-256color",
         REWORK_DB=db,

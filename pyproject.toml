@@ -69,6 +69,8 @@ select = [
 # the TUI draws with typographic glyphs on purpose (› · × ⎿ ◆ …)
 "src/rework/tui/**" = ["RUF001", "RUF002", "RUF003"]
 "tests/tui/**" = ["RUF001", "RUF002", "RUF003"]
+# the root conftest isolates the environment BEFORE any rework import
+"tests/conftest.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.12"

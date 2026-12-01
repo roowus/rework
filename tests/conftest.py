@@ -15,6 +15,16 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+# The developer's own ~/.rework must never reach a test. A `default` target in
+# ~/.rework/targets.toml fills in REWORK_DAEMON_URL (setdefault), and since ADR
+# 0021 phase 3 a TUI with a daemon URL reads everything from that daemon: found
+# 2026-12-01, two real-terminal tests were driving the PRODUCTION daemon from a
+# developer Mac and failing there. Set before any rework import (targets.py
+# reads REWORK_TARGETS at import time); a test that wants targets sets its own.
+os.environ["REWORK_TARGETS"] = os.path.join(os.devnull, "no-targets.toml")
+for _leak in ("REWORK_DAEMON_URL", "REWORK_TARGET", "REWORK_TARGET_NAME", "REWORK_TOKEN"):
+    os.environ.pop(_leak, None)
+
 from rework.kernel.llm.types import ChatResult, ToolCall, Usage
 from rework.kernel.state.records import MissionStatus
 from rework.kernel.state.store import StateStore
