@@ -49,6 +49,7 @@ ACTION_LABELS = {
     "task": ("Done", "Can't do it"),
     "generic": ("Approve", "Reject"),
     "question": ("Send answer", "Decline"),
+    "library": ("Add to Library", "Reject"),
 }
 
 # the plan's final gates: the only ones with a third "send back" verdict
@@ -63,6 +64,7 @@ KIND_LABEL = {
     "choice": "choose",
     "task": "do this",
     "permission": "permission",
+    "library": "add to Library?",
 }
 
 
@@ -385,6 +387,16 @@ class GatesView(View):
                     + diff_markup(str(art.get("diff") or ""), max_lines=400)
                 )
             diff_box.update("\n\n".join(parts))
+        if gate.kind.value == "library":
+            # what would enter the Library: the script a tool runs, or the body
+            spec = gate.spec or {}
+            shown = str(spec.get("run") or spec.get("preview") or "")
+            diff_label.display = diff_box.display = bool(shown)
+            who = ", ".join(spec.get("requires") or []) or "read (every role)"
+            diff_box.update(
+                f"[{MUTED}]{'runs' if spec.get('run') else 'content'} · who may use it: "
+                f"{esc(who)}[/]\n\n{esc(shown[:4000])}"
+            )
 
         # one bounded window of the NEWEST events (asking from seq 0 pages
         # FORWARD, so a long mission used to freeze on its OLDEST 500 lines:
@@ -449,6 +461,12 @@ class GatesView(View):
             area.placeholder = placeholder or "Your answer (required)"
         elif gate is not None and gate.kind.value == "task":
             area.placeholder = "Optional note about what you did"
+        elif gate is not None and gate.kind.value == "library":
+            current = ", ".join((gate.spec or {}).get("requires") or [])
+            area.placeholder = (
+                "Who may use it, as permissions (read, write, web, tool:<id>), comma "
+                f"separated. Empty keeps: {current or 'read'}"
+            )
         else:
             area.placeholder = "Optional answer or feedback (the agent receives it)"
 
@@ -487,6 +505,16 @@ class GatesView(View):
             return
         if kind == "task":
             decision = {"done": approved, "note": text}
+        elif kind == "library":
+            # the typed text is WHO may use it: a permissions list
+            requires = [p.strip() for p in text.replace("\n", ",").split(",") if p.strip()]
+            from rework.permissions import known
+
+            unknown = [p for p in requires if not known(p)]
+            if approved and unknown:
+                self.toast(f"Unknown permission(s): {', '.join(unknown)}", severity="warning")
+                return
+            decision = {"requires": requires} if requires else None
         elif text:
             decision = {"answer": text} if approved else {"feedback": text}
         self._decide(gate, approved, text or None, decision)

@@ -42,7 +42,9 @@ _DDL = [
         uses INTEGER NOT NULL DEFAULT 0,
         created_at DOUBLE PRECISION NOT NULL,
         updated_at DOUBLE PRECISION NOT NULL,
-        vectors TEXT NOT NULL DEFAULT '{}'
+        vectors TEXT NOT NULL DEFAULT '{}',
+        requires TEXT NOT NULL DEFAULT '[]',
+        tool_def TEXT
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_library_type_status ON library_items(type, status)",
@@ -59,6 +61,12 @@ _MIGRATIONS: list[tuple[str, str, str]] = [
         "ALTER TABLE library_items ADD COLUMN vectors TEXT NOT NULL DEFAULT '{}'",
     ),
     ("library_items", "body", "ALTER TABLE library_items ADD COLUMN body TEXT"),
+    (
+        "library_items",
+        "requires",
+        "ALTER TABLE library_items ADD COLUMN requires TEXT NOT NULL DEFAULT '[]'",
+    ),
+    ("library_items", "tool_def", "ALTER TABLE library_items ADD COLUMN tool_def TEXT"),
 ]
 
 # sqlite has no information_schema: PRAGMA table_info + conditional ALTER, the
@@ -74,6 +82,12 @@ _SQLITE_MIGRATIONS: list[tuple[str, str, str]] = [
         "ALTER TABLE library_items ADD COLUMN vectors TEXT NOT NULL DEFAULT '{}'",
     ),
     ("library_items", "body", "ALTER TABLE library_items ADD COLUMN body TEXT"),
+    (
+        "library_items",
+        "requires",
+        "ALTER TABLE library_items ADD COLUMN requires TEXT NOT NULL DEFAULT '[]'",
+    ),
+    ("library_items", "tool_def", "ALTER TABLE library_items ADD COLUMN tool_def TEXT"),
 ]
 
 
@@ -89,6 +103,10 @@ def _row_to_item(row: Any) -> LibraryItem:
         raw_vectors = None
     vectors = json.loads(raw_vectors) if raw_vectors else {}
     try:
+        raw_requires, raw_tool = row["requires"], row["tool_def"]
+    except (KeyError, IndexError):
+        raw_requires, raw_tool = None, None
+    try:
         raw_body = row["body"]
     except (KeyError, IndexError):
         raw_body = None
@@ -99,6 +117,8 @@ def _row_to_item(row: Any) -> LibraryItem:
         description=row["description"],
         body_path=row["body_path"],
         body=raw_body or "",
+        requires=json.loads(raw_requires) if raw_requires else [],
+        tool_def=json.loads(raw_tool) if raw_tool else None,
         tags=json.loads(row["tags"] or "[]"),
         provenance=Provenance(**json.loads(prov)),
         status=ItemStatus(row["status"]),
@@ -199,14 +219,16 @@ class SqliteLibraryStore:
         r = item_to_row(item)
         await self._conn.execute(
             "INSERT INTO library_items (id, type, name, description, body_path, body,"
-            " tags, provenance, status, version, uses, created_at, updated_at, vectors)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " tags, provenance, status, version, uses, created_at, updated_at, vectors,"
+            " requires, tool_def)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(id) DO UPDATE SET"
             " type=excluded.type, name=excluded.name, description=excluded.description,"
             " body_path=excluded.body_path, body=excluded.body, tags=excluded.tags,"
             " provenance=excluded.provenance, status=excluded.status,"
             " version=excluded.version, uses=excluded.uses,"
-            " updated_at=excluded.updated_at, vectors=excluded.vectors",
+            " updated_at=excluded.updated_at, vectors=excluded.vectors,"
+            " requires=excluded.requires, tool_def=excluded.tool_def",
             (
                 r["id"],
                 r["type"],
@@ -222,6 +244,8 @@ class SqliteLibraryStore:
                 r["created_at"],
                 r["updated_at"],
                 _j(item.vectors) or "{}",
+                _j(item.requires),
+                _j(item.tool_def) if item.tool_def is not None else None,
             ),
         )
         await self._conn.commit()
@@ -442,14 +466,15 @@ class PostgresLibraryStore:
             await conn.execute(
                 "INSERT INTO library_items (id, type, name, description, body_path,"
                 " body, tags, provenance, status, version, uses, created_at, updated_at,"
-                " vectors)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                " vectors, requires, tool_def)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                 " ON CONFLICT (id) DO UPDATE SET"
                 " type=EXCLUDED.type, name=EXCLUDED.name, description=EXCLUDED.description,"
                 " body_path=EXCLUDED.body_path, body=EXCLUDED.body, tags=EXCLUDED.tags,"
                 " provenance=EXCLUDED.provenance, status=EXCLUDED.status,"
                 " version=EXCLUDED.version, uses=EXCLUDED.uses,"
-                " updated_at=EXCLUDED.updated_at, vectors=EXCLUDED.vectors",
+                " updated_at=EXCLUDED.updated_at, vectors=EXCLUDED.vectors,"
+                " requires=EXCLUDED.requires, tool_def=EXCLUDED.tool_def",
                 (
                     r["id"],
                     r["type"],
@@ -465,6 +490,8 @@ class PostgresLibraryStore:
                     r["created_at"],
                     r["updated_at"],
                     _j(item.vectors) or "{}",
+                    _j(item.requires),
+                    _j(item.tool_def) if item.tool_def is not None else None,
                 ),
             )
             await conn.commit()

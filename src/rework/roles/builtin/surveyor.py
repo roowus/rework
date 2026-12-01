@@ -188,7 +188,7 @@ class SurveyorSpec(RoleSpec):
             catalog=ctx.catalog,
             catalog_id=catalog_id,
             # outermost: the read-only filter must wrap every other wrapper
-            executor=ReadOnlyExecutor(ctx.make_executor(ctx.read_root), ctx.read_root),
+            executor=ctx.gated(ReadOnlyExecutor(ctx.make_executor(ctx.read_root), ctx.read_root)),
             system_prompt=system_prompt,
             store=ctx.store,
             mission_id=ctx.mission.id,

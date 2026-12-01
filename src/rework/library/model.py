@@ -70,6 +70,13 @@ class LibraryItem(BaseModel):
     uses: int = 0  # retrieval counter (usage signal for ranking later)
     # model id -> embedding vector (M6.1); empty when the semantic layer is off
     vectors: dict[str, list[float]] = Field(default_factory=dict)
+    # permissions a run must hold to see or use this item (rework/permissions.py);
+    # empty = any role with the `read` permission (every role)
+    requires: list[str] = Field(default_factory=list)
+    # a CALLABLE tool (type=tool): {input_schema, run}. `run` is a shell script
+    # executed through the calling role's own executor (its sandbox), with the
+    # arguments as JSON on stdin. None for skills, reports and memories.
+    tool_def: dict[str, Any] | None = None
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
 

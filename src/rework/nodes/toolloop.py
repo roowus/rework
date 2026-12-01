@@ -359,6 +359,15 @@ def make_toolloop_node(
         messages: list[dict[str, Any]] = list(state.get("messages") or [])
         turns = 0
         stop_note: str | None = None
+        # anything in the wrapper chain that lists tools from a store (the
+        # Library's callable tools) loads them before the first specs()
+        layer: Any = executor
+        for _ in range(8):
+            if hasattr(layer, "preload"):
+                await layer.preload()
+            layer = getattr(layer, "_inner", None)
+            if layer is None:
+                break
         specs = executor.specs()
         # the orchestrator may give this run a turn budget (cost control)
         run_row = await store.get_run(run_id)
@@ -423,6 +432,18 @@ def make_toolloop_node(
                     }
                 )
             _compact(messages)
+            # a permission granted to this LIVE run (the orchestrator, or the
+            # owner at a gate) takes effect on the very next turn
+            if hasattr(executor, "refresh") and await executor.refresh():
+                specs = executor.specs()
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "[permission granted: you now hold "
+                        + ", ".join(sorted(getattr(executor, "permissions", ()) or ()))
+                        + ". The new tools are available from this turn.]",
+                    }
+                )
             live = current["entry"]
             result = await current["provider"].complete(
                 ChatRequest(

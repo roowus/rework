@@ -72,6 +72,9 @@ class GateKind(StrEnum):
     CHOICE = "choice"  # pick one of spec.options -> {"choice": str}
     PERMISSION = "permission"  # allow / deny -> approved bool (+ optional note)
     TASK = "task"  # the owner does something by hand -> {"done": bool, "note": str}
+    # an agent contributed to the Library: approve (optionally editing who may
+    # use it: decision {"requires": [...]}) makes it active; reject retires it
+    LIBRARY = "library"
 
 
 class GateStatus(StrEnum):
