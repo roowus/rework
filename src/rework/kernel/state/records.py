@@ -271,6 +271,13 @@ class Complaint(BaseModel):
     suggestion: str = ""
     status: ComplaintStatus = ComplaintStatus.OPEN
     created_at: float = Field(default_factory=now)
+    # ADR 0025: how many filings this row stands for (a matching complaint is a
+    # +1 here, never a new row), when the last one came in, and how it ended
+    reports: int = 1
+    last_seen_at: float | None = None
+    duplicate_of: str | None = None
+    resolution: str = ""  # a commit, a PR URL, or the owner's note
+    issue_url: str = ""
 
 
 class Chat(BaseModel):

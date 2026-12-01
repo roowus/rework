@@ -69,8 +69,15 @@ async def test_triage_opens_issue_and_flips_status() -> None:
     db = Path(tempfile.mkdtemp()) / "state.sqlite3"
     store = await open_sqlite(str(db))
     try:
-        a = await store.file_complaint(_c("run_command jail escapes worktree"))
-        b = await store.file_complaint(_c("run_command jail escapes worktree via cd"))
+        # ADR 0025: filing folds the repeat into one row, so the "cluster" is
+        # one canonical row whose reports are the stack
+        from rework import complaints
+
+        a = _c("run_command jail escapes worktree")
+        b = _c("run_command jail escapes worktree via cd")
+        landed_a = await complaints.file(store, a, embedder=False)
+        landed_b = await complaints.file(store, b, embedder=False)
+        assert landed_a == landed_b == a.id, "the repeat became a report on the first row"
         await store.file_complaint(_c("docs typo in readme", kind=ComplaintKind.WORKFLOW_GRIPE))
 
         filed: list[tuple[str, str]] = []
@@ -84,11 +91,12 @@ async def test_triage_opens_issue_and_flips_status() -> None:
         # one loud cluster -> one issue; the quiet complaint untouched
         assert len(results) == 1 and results[0]["issue"].endswith("/1")
         assert len(filed) == 1
-        assert a.id in filed[0][1] and b.id in filed[0][1]
+        assert a.id in filed[0][1] and "Reported 2 time(s)" in filed[0][1]
         got_a = await store.get_complaint(a.id)
-        got_b = await store.get_complaint(b.id)
         assert got_a is not None and got_a.status == ComplaintStatus.ISSUE_OPEN
-        assert got_b is not None and got_b.status == ComplaintStatus.ISSUE_OPEN
+        assert got_a.issue_url.endswith("/issues/1"), "the row keeps its issue"
+        assert await store.get_complaint(b.id) is None, "no second row was ever made"
+        assert await triage(store, create_issue=fake_gh) == [], "never exported twice"
         quiet = await store.list_complaints(status=ComplaintStatus.OPEN)
         assert [c.summary for c in quiet] == ["docs typo in readme"]
     finally:
@@ -103,8 +111,12 @@ async def test_triage_survives_gh_failure() -> None:
 
     store = await open_sqlite(str(Path(tempfile.mkdtemp()) / "state.sqlite3"))
     try:
-        a = await store.file_complaint(_c("run_command jail escapes worktree"))
-        b = await store.file_complaint(_c("run_command jail escapes worktree via cd"))
+        from rework import complaints
+
+        a = _c("run_command jail escapes worktree")
+        b = _c("run_command jail escapes worktree via cd")
+        await complaints.file(store, a, embedder=False)
+        await complaints.file(store, b, embedder=False)
 
         async def broken_gh(title: str, body: str, **kw: Any) -> None:
             return None

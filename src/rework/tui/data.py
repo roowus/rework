@@ -879,6 +879,43 @@ class TuiData:
         spend = await store.mission_spend(mission_id)
         return _render_md(prepared, spend, mission)
 
+    # -- complaints (ADR 0025: the owner's side of the ballot box) ----------
+
+    async def complaints(self, status: str | None = None, limit: int = 300) -> list[Any]:
+        from rework.kernel.state.records import ComplaintStatus
+
+        wanted = ComplaintStatus(status) if status else None
+        return await self._resilient(
+            f"complaints:{status}",
+            lambda: self._call(lambda s: s.list_complaints(status=wanted, limit=limit)),
+        )
+
+    async def set_complaint_status(
+        self, complaint_id: str, status: str, resolution: str | None = None
+    ) -> Any:
+        from rework.api import client as api
+        from rework.kernel.state.records import ComplaintStatus
+
+        try:
+            return await api.call(lambda c: c.complaint_status(complaint_id, status, resolution))
+        except api.NoApi:
+            pass
+        store = await self.store()
+        return await store.update_complaint(
+            complaint_id, status=ComplaintStatus(status), resolution=resolution
+        )
+
+    async def fix_complaint(self, complaint_id: str, **fields: Any) -> Any:
+        from rework.api import client as api
+
+        try:
+            return await api.call(lambda c: c.complaint_fix(complaint_id, **fields))
+        except api.NoApi:
+            pass
+        from rework import complaints as _complaints
+
+        return await _complaints.launch_fix(await self.store(), complaint_id, **fields)
+
     async def library_add(
         self,
         *,

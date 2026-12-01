@@ -1,5 +1,10 @@
-"""Complaints triage (ADR 0004 tail, M5.5): stack similar complaints, open
-ONE GitHub issue when a cluster gets loud, close the loop in the store.
+"""Complaints export to GitHub issues (ADR 0004 tail, M5.5; ADR 0025).
+
+Since ADR 0025 repeat complaints are folded into one row AT FILING TIME
+(rework.complaints), so the inbox is already one row per problem. This module
+is now only the optional export: a problem reported often enough opens ONE
+issue, and the row keeps its URL. The old summary-only clustering below is
+kept for back-compat callers but no longer drives the export.
 
 Clustering is deliberately dumb (token-overlap Jaccard within a kind): the
 point is a human-readable inbox drain, not ML. A cluster that crosses
@@ -131,9 +136,9 @@ def issue_title(cluster: Cluster) -> str:
 
 
 def issue_body(cluster: Cluster) -> str:
+    reports = sum(c.reports for c in cluster.all)
     lines = [
-        f"{len(cluster.all)} similar complaint(s) stacked up (ADR 0004 triage, "
-        f"kind: {cluster.seed.kind.value}).",
+        f"Reported {reports} time(s) by rework's agents (kind: {cluster.seed.kind.value}).",
         "",
     ]
     for c in cluster.all:
@@ -160,13 +165,17 @@ async def triage(
 ) -> list[dict[str, Any]]:
     """The pass: cluster OPEN complaints, file one issue per loud cluster,
     flip members to issue_open with the URL. Returns a summary list."""
+    from rework.complaints import ranked
+
     open_complaints = await store.list_complaints(status=ComplaintStatus.OPEN, limit=200)
     if not open_complaints:
         return []
     results: list[dict[str, Any]] = []
-    for cluster in cluster_complaints(open_complaints):
-        if len(cluster.all) < min_cluster:
+    # one cluster per canonical row: its reports ARE the stack (ADR 0025)
+    for canonical in ranked(open_complaints):
+        if canonical.reports < min_cluster or canonical.issue_url:
             continue
+        cluster = Cluster(seed=canonical)
         title, body = issue_title(cluster), issue_body(cluster)
         url = await create_issue(title, body)
         if url is None:
@@ -179,6 +188,6 @@ async def triage(
             )
             continue
         for c in cluster.all:
-            await store.update_complaint(c.id, status=ComplaintStatus.ISSUE_OPEN)
+            await store.update_complaint(c.id, status=ComplaintStatus.ISSUE_OPEN, issue_url=url)
         results.append({"cluster": [c.id for c in cluster.all], "issue": url})
     return results

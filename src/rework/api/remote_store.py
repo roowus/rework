@@ -44,6 +44,9 @@ READS = frozenset(
         "chat_messages_since",
         "chat_ids_with_conversation",
         "chat_ids_with_messages",
+        # the owner's Complaints tab (ADR 0025); agents never get a read path
+        "list_complaints",
+        "get_complaint",
     }
 )
 

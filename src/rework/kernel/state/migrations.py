@@ -26,6 +26,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str, str]] = [
     ("gates", "for_run", "TEXT"),
     ("gates", "decision", "TEXT"),
     ("gates", "spec", "TEXT"),
+    # the complaints ballot box (ADR 0025): a match on filing is a +1, not a row
+    ("complaints", "reports", "INTEGER NOT NULL DEFAULT 1"),
+    ("complaints", "last_seen_at", "DOUBLE PRECISION"),
+    ("complaints", "duplicate_of", "TEXT"),
+    ("complaints", "resolution", "TEXT"),
+    ("complaints", "issue_url", "TEXT"),
 ]
 
 SCHEMA_VERSION = len(COLUMN_MIGRATIONS)

@@ -471,6 +471,44 @@ async def test_delivery_lock_concurrent_acquire(store: StateStore) -> None:
     assert sum(results) == 1, "exactly one delivery may win"
 
 
+async def test_a_complaint_collects_reports_and_closes_with_its_resolution(
+    store: StateStore,
+) -> None:
+    """ADR 0025: a repeat filing is a +1 report on the same row (evidence
+    appended once, capped), and a row closes with what fixed it."""
+    c = Complaint(kind=ComplaintKind.TOOL_MISSING, summary="no edit tool", evidence=["e1"])
+    await store.file_complaint(c)
+    got = await store.get_complaint(c.id)
+    assert got is not None and got.reports == 1 and got.last_seen_at is None
+    assert got.resolution == "" and got.issue_url == "" and got.duplicate_of is None
+
+    bumped = await store.add_complaint_report(c.id, ["e1", "e2", ""])
+    assert bumped is not None and bumped.reports == 2
+    assert bumped.evidence == ["e1", "e2"], "deduplicated, blanks dropped"
+    assert bumped.last_seen_at is not None
+    capped = await store.add_complaint_report(c.id, [f"x{i}" for i in range(10)], max_evidence=5)
+    assert capped is not None and capped.reports == 3 and len(capped.evidence) == 5
+    assert await store.add_complaint_report("c-missing", ["x"]) is None
+
+    other = Complaint(kind=ComplaintKind.TOOL_MISSING, summary="no edit tool (again)")
+    await store.file_complaint(other)
+    folded = await store.update_complaint(
+        other.id, status=ComplaintStatus.RESOLVED, duplicate_of=c.id, resolution="dup"
+    )
+    assert folded is not None and folded.duplicate_of == c.id and folded.resolution == "dup"
+    done = await store.update_complaint(
+        c.id,
+        status=ComplaintStatus.RESOLVED,
+        resolution="https://github.com/o/r/pull/9",
+        issue_url="https://github.com/o/r/issues/3",
+    )
+    assert done is not None and done.status == ComplaintStatus.RESOLVED
+    assert done.resolution.endswith("/pull/9") and done.issue_url.endswith("/issues/3")
+    assert done.reports == 3, "closing keeps the count"
+    unchanged = await store.update_complaint(c.id)
+    assert unchanged is not None and unchanged.resolution == done.resolution
+
+
 async def test_complaints_roundtrip(store: StateStore) -> None:
     """ADR 0004: complaints are typed, fire-and-forget feedback in the store."""
     c = Complaint(

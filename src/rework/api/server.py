@@ -514,6 +514,38 @@ def add_routes(
             raise KeyError(request.match_info["item_id"])
         return web.json_response({"item": item.model_dump(mode="json")})
 
+    # -- complaints (ADR 0025): the owner's side of the ballot box -----------
+
+    async def complaint_status(request: web.Request) -> web.Response:
+        """Resolve / won't fix / reopen, with the owner's note."""
+        from rework.kernel.state.records import ComplaintStatus
+
+        body = await _body(request)
+        status = ComplaintStatus(str(body.get("status") or ""))
+        cid = request.match_info["complaint_id"]
+        if await store.get_complaint(cid) is None:
+            raise KeyError(cid)
+        row = await store.update_complaint(
+            cid, status=status, resolution=_opt_str(body, "resolution")
+        )
+        assert row is not None
+        return web.json_response({"complaint": row.model_dump(mode="json")})
+
+    async def complaint_fix(request: web.Request) -> web.Response:
+        """Turn a complaint into a fix mission (it closes when the mission is done)."""
+        from rework import complaints
+
+        body = await _body(request)
+        mission = await complaints.launch_fix(
+            store,
+            request.match_info["complaint_id"],
+            repo=_opt_str(body, "repo"),
+            project_id=_opt_str(body, "project_id"),
+            plan=_opt_str(body, "plan") or "fix-pr",
+            orchestrator_model=_opt_str(body, "orchestrator_model"),
+        )
+        return web.json_response({"mission": mission_json(mission)})
+
     async def library_search(request: web.Request) -> web.Response:
         if library is None:
             return web.json_response({"items": [], "note": "no library on this daemon"})
@@ -553,6 +585,8 @@ def add_routes(
     app.router.add_post("/v1/chats/{chat_id}/notes", guard(chat_note))
     app.router.add_post("/v1/missions", guard(mission_create))
     app.router.add_post("/v1/projects", guard(project_create))
+    app.router.add_post("/v1/complaints/{complaint_id}/status", guard(complaint_status))
+    app.router.add_post("/v1/complaints/{complaint_id}/fix", guard(complaint_fix))
     app.router.add_post("/v1/missions/{mission_id}/{verb:pause|resume|cancel}", guard(mission_verb))
     app.router.add_post("/v1/missions/{mission_id}/prioritize", guard(prioritize))
     app.router.add_post("/v1/missions/{mission_id}/message", guard(message))

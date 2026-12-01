@@ -1381,8 +1381,9 @@ class PostgresStore:
         await self._conn.execute(
             "INSERT INTO complaints"
             " (id, kind, source_mission_id, source_run_id, source_role, summary, detail,"
-            "  evidence, suggestion, status, created_at)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            "  evidence, suggestion, status, created_at, reports, last_seen_at,"
+            "  duplicate_of, resolution, issue_url)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             " ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status",
             (
                 complaint.id,
@@ -1396,6 +1397,11 @@ class PostgresStore:
                 complaint.suggestion,
                 complaint.status.value,
                 complaint.created_at,
+                complaint.reports,
+                complaint.last_seen_at,
+                complaint.duplicate_of,
+                complaint.resolution,
+                complaint.issue_url,
             ),
         )
         await self._conn.commit()
@@ -1425,18 +1431,57 @@ class PostgresStore:
 
     @_serialized
     async def update_complaint(
-        self, complaint_id: str, *, status: ComplaintStatus | None = None
+        self,
+        complaint_id: str,
+        *,
+        status: ComplaintStatus | None = None,
+        resolution: str | None = None,
+        issue_url: str | None = None,
+        duplicate_of: str | None = None,
     ) -> Complaint | None:
-        if status is None:
-            return await self.get_complaint(complaint_id)
+        sets: list[str] = []
+        params: list[Any] = []
+        for column, value in (
+            ("status", status.value if status is not None else None),
+            ("resolution", resolution),
+            ("issue_url", issue_url),
+            ("duplicate_of", duplicate_of),
+        ):
+            if value is not None:
+                sets.append(f"{column} = %s")
+                params.append(value)
+        if sets:
+            params.append(complaint_id)
+            await self._conn.execute(
+                f"UPDATE complaints SET {', '.join(sets)} WHERE id = %s", tuple(params)
+            )
+            await self._conn.commit()
+        return await self._get_complaint(complaint_id)
+
+    @_serialized
+    async def add_complaint_report(
+        self, complaint_id: str, evidence: list[str], *, max_evidence: int = 40
+    ) -> Complaint | None:
+        current = await self._get_complaint(complaint_id)
+        if current is None:
+            return None
+        merged = list(current.evidence)
+        for item in evidence:
+            if item and item not in merged:
+                merged.append(item)
         await self._conn.execute(
-            "UPDATE complaints SET status = %s WHERE id = %s", (status.value, complaint_id)
+            "UPDATE complaints SET reports = reports + 1, last_seen_at = %s, evidence = %s"
+            " WHERE id = %s",
+            (time.time(), json.dumps(merged[-max_evidence:]), complaint_id),
         )
         await self._conn.commit()
-        return await self.get_complaint(complaint_id)
+        return await self._get_complaint(complaint_id)
 
     @_serialized
     async def get_complaint(self, complaint_id: str) -> Complaint | None:
+        return await self._get_complaint(complaint_id)
+
+    async def _get_complaint(self, complaint_id: str) -> Complaint | None:
         row = await self._fetch_one("SELECT * FROM complaints WHERE id = %s", (complaint_id,))
         return self._complaint(row) if row is not None else None
 
@@ -1454,6 +1499,11 @@ class PostgresStore:
             suggestion=row["suggestion"],
             status=ComplaintStatus(row["status"]),
             created_at=row["created_at"],
+            reports=int(row["reports"] or 1),
+            last_seen_at=row["last_seen_at"],
+            duplicate_of=row["duplicate_of"],
+            resolution=row["resolution"] or "",
+            issue_url=row["issue_url"] or "",
         )
 
 

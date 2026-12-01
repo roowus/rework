@@ -441,6 +441,12 @@ async def test_every_remote_read_equals_the_local_store(api: dict[str, Any]) -> 
 
     store = api["store"]
     seeded = await _seed_snapshot_world(store)
+    from rework.kernel.state.records import Complaint, ComplaintKind
+
+    await store.file_complaint(
+        Complaint(id="c-seed", kind=ComplaintKind.TOOL_MISSING, summary="s", evidence=["e"])
+    )
+    await store.add_complaint_report("c-seed", ["e2"])
     calls: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {
         "get_mission": (("m-run",), {}),
         "get_run": (("m-run:do:echo:1",), {}),
@@ -463,6 +469,8 @@ async def test_every_remote_read_equals_the_local_store(api: dict[str, Any]) -> 
         "chat_messages_since": ((seeded["talk"].id, 0), {}),
         "chat_ids_with_conversation": (([seeded["talk"].id, seeded["empty"].id],), {}),
         "chat_ids_with_messages": (([seeded["talk"].id, seeded["empty"].id],), {}),
+        "list_complaints": ((), {"limit": 10}),
+        "get_complaint": (("c-seed",), {}),
     }
     assert set(calls) == READS, "every served read is pinned here"
     remote = RemoteReadStore(_client(api))
@@ -658,3 +666,58 @@ async def test_the_library_routes_say_when_the_daemon_has_no_library(
     async with _client(api) as client:
         response = await client._http.get("/v1/library/items")
         assert response.status_code == 409 and response.json()["code"] == "unavailable"
+
+
+async def test_the_owner_works_complaints_over_the_api_and_a_fix_closes_one(
+    api: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0025: the Complaints tab reads and acts over the API (no database),
+    a fix mission is a complaint SOURCE, and the daemon's status sync closes
+    the complaint when that mission is done."""
+    from rework.kernel.state.records import Complaint, ComplaintKind, ComplaintStatus
+    from rework.tui.data import TuiData
+
+    store = api["store"]
+    await store.file_complaint(
+        Complaint(
+            id="c-1",
+            kind=ComplaintKind.TOOL_MISSING,
+            summary="no edit tool",
+            suggestion="add edit_file",
+        )
+    )
+    await store.file_complaint(Complaint(id="c-2", kind=ComplaintKind.PROMPT_ISSUE, summary="x"))
+    monkeypatch.setenv("REWORK_DAEMON_URL", api["url"])
+    data = TuiData(store_factory=lambda: (_ for _ in ()).throw(AssertionError("no database")))
+    try:
+        assert {c.id for c in await data.complaints()} == {"c-1", "c-2"}
+        closed = await data.set_complaint_status("c-2", "wontfix", "out of scope")
+        assert closed.status == ComplaintStatus.WONTFIX and closed.resolution == "out of scope"
+        mission = await data.fix_complaint("c-1", plan="echo", orchestrator_model="fake")
+    finally:
+        await data.aclose()
+    assert "no edit tool" in mission.objective and "add edit_file" in mission.objective
+    row = await store.get_mission(mission.id)
+    assert (row.result or {}).get("source") == {"kind": "complaint", "item_id": "c-1"}
+    assert (await store.get_complaint("c-1")).status == ComplaintStatus.TRIAGED
+
+    # the mission finishes; the daemon's sync closes the complaint with what fixed it
+    from rework.sources import sync_complaint
+
+    done = await store.update_mission(
+        mission.id,
+        status=MissionStatus.DONE,
+        result={**(row.result or {}), "pr_url": "https://github.com/o/r/pull/7"},
+    )
+    await sync_complaint(store, (done.result or {})["source"], done)
+    fixed = await store.get_complaint("c-1")
+    assert fixed.status == ComplaintStatus.RESOLVED
+    assert fixed.resolution == "fixed by https://github.com/o/r/pull/7"
+
+    async with _client(api) as client:
+        response = await client._http.post("/v1/complaints/c-1/fix", json={})
+        assert response.status_code == 400 and "already resolved" in response.text
+        response = await client._http.post(
+            "/v1/complaints/c-missing/status", json={"status": "resolved"}
+        )
+        assert response.status_code == 404
