@@ -662,6 +662,44 @@ async def test_a_coder_granted_write_while_running_edits_in_the_same_run(
     assert "return a + b" in str(art.get("diff")), "the SAME run made the edit after the grant"
 
 
+async def test_running_a_check_after_a_coder_is_not_an_edit(world: dict[str, Any]) -> None:
+    """Found live (m-6e185666cff0): the orchestrator ran pytest in its worktree to
+    verify a coder's fix; that marked the tree dirty and the coder's own commit
+    was re-recorded as an 'orchestrator edit', demanding another audit."""
+    provider: ScriptedProvider = world["provider"]
+    store: SqliteStore = world["store"]
+    provider.route(
+        MARKER,
+        [
+            turn(
+                call("spawn_role", "v1", role="coder", step="code", brief="fix add()"),
+                call("wait", "v2"),
+            ),
+            turn(
+                call("run_command", "v3", command="python3 -c 'import calc; print(calc.add(2, 3))'")
+            ),
+            turn(
+                call("spawn_role", "v4", role="auditor", step="audit", brief="review"),
+                call("wait", "v5"),
+            ),
+            turn(call("finish", "v6", outcome="done", summary="verified and audited")),
+        ],
+    )
+    provider.route("Fulfill the task", _coder_script("tests pass"))
+    provider.route("Find issues", _auditor_script(AUDIT_CLEAN))
+    task = asyncio.create_task(runner(world).run())
+    await approve_next_gate(world)
+    await asyncio.wait_for(task, timeout=30)
+    roles = [r.role for r in await store.list_runs("mo")]
+    assert "orchestrator-edit" not in roles, roles
+    results = [
+        m.body.get("content", "")
+        for m in await store.chat_messages(orchestrator_chat_id("mo"))
+        if m.role == "tool"
+    ]
+    assert any("5" in r and "(exit 0)" in r for r in results), "the check really ran"
+
+
 async def test_owner_cancel_stops_the_orchestrator(world: dict[str, Any]) -> None:
     """The owner cancels while the orchestrator is mid-mission (here: during
     its second model call). The next owner check must end the loop with the
