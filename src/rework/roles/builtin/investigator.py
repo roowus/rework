@@ -109,16 +109,18 @@ class InvestigatorSpec(RoleSpec):
             provider_for=ctx.provider_for,
             catalog=ctx.catalog,
             catalog_id=catalog_id,
-            executor=web_executor(
-                library_executor(
-                    ctx,
-                    ComplaintAwareExecutor(
-                        EscalationAwareExecutor(ctx.make_executor(ctx.read_root), ctx),
-                        ctx.store,
-                        ctx.mission.id,
-                        ctx.run.id,
-                        self.name,
-                    ),
+            executor=ctx.gated(
+                web_executor(
+                    library_executor(
+                        ctx,
+                        ComplaintAwareExecutor(
+                            EscalationAwareExecutor(ctx.make_executor(ctx.read_root), ctx),
+                            ctx.store,
+                            ctx.mission.id,
+                            ctx.run.id,
+                            self.name,
+                        ),
+                    )
                 )
             ),
             system_prompt=with_library_menu(ctx, system_prompt),

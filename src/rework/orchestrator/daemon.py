@@ -236,6 +236,7 @@ class Daemon:
             while True:
                 await self._pickup_pending()
                 await self._repair_stale_gate_status()
+                await self._apply_library_gates()
                 self._reap()
                 self._check_code()
                 await self._maybe_auto_update()
@@ -455,6 +456,18 @@ class Daemon:
             for mission in await self._store.list_missions(status=status, limit=100):
                 log.info("recovering mission %s (%s)", mission.id, status.value)
                 await self._spawn_runner(mission.id)
+
+    async def _apply_library_gates(self) -> None:
+        """Owner decisions on library gates (approve with access / reject) land
+        on the item here, from whichever TUI made them (library/admission.py)."""
+        if self._library is None:
+            return
+        from rework.library.admission import apply_decided
+
+        try:
+            await apply_decided(self._store, self._library.index)
+        except Exception as exc:  # the Library never stops the daemon
+            log.warning("library gate pass failed: %s", exc)
 
     async def _repair_stale_gate_status(self) -> int:
         """Safety net for the "needs you, but the Gates tab is empty" bug: a

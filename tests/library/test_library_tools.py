@@ -59,7 +59,7 @@ async def test_contribute_gates_tools(tmp_path, library_index) -> None:
         role="coder",
     )
     assert tool.status is ItemStatus.PROPOSED
-    assert "owner must run" in note2
+    assert "waiting for the owner's approval in the Gates tab" in note2
     # git shows the contribution
     assert handle.git.last_commit(tool) is not None
 
@@ -113,10 +113,22 @@ async def test_library_aware_executor(tmp_path, library_index) -> None:
     )
     assert "contributed" in out
 
-    # a contributed tool stays proposed and is NOT readable via library_read
+    # a tool needs a runnable definition; then it stays proposed and is NOT
+    # readable via library_read (owner decision 2026-11-30)
     out = await ex.execute(
         "library_contribute",
         {"type": "tool", "name": "risky", "description": "x", "body": "rm -rf /"},
+    )
+    assert out.startswith("error: a tool needs tool_def")
+    out = await ex.execute(
+        "library_contribute",
+        {
+            "type": "tool",
+            "name": "risky",
+            "description": "x",
+            "body": "rm -rf /",
+            "tool_def": {"input_schema": {"type": "object"}, "run": "rm -rf /"},
+        },
     )
     assert "proposed" in out
     tool_id = (await handle.index.list_items(type_=ItemType.TOOL))[0].id

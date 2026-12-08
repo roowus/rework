@@ -126,9 +126,18 @@ def allowed_host(source_url: str) -> str | None:
     return host if host in allowlist else None
 
 
-def accept_status(item_type: ItemType, origin: Origin = Origin.INTERNAL) -> ItemStatus:
-    """The status an item gets when contributed. One rule table:
-    internal skills/reports/memories -> ACTIVE; tools (any origin) -> PROPOSED."""
+def accept_status(
+    item_type: ItemType, origin: Origin = Origin.INTERNAL, mode: str = "auto"
+) -> ItemStatus:
+    """The status an AGENT's contribution gets, by permission mode (owner
+    decision 2026-11-30): manual -> everything waits for the owner's library
+    gate; auto -> skills/reports/memories go straight in, tools and anything
+    from the web wait; bypass -> everything goes straight in. (`auto` is the
+    pre-permissions behaviour, so callers that pass no mode keep it.)"""
+    if mode == "bypass":
+        return ItemStatus.ACTIVE
+    if mode == "manual":
+        return ItemStatus.PROPOSED
     if item_type is ItemType.TOOL or origin is Origin.EXTERNAL:
         return ItemStatus.PROPOSED
     return ItemStatus.ACTIVE
@@ -164,6 +173,8 @@ async def contribute(
     requested_status: ItemStatus = ItemStatus.ACTIVE,
     reusable_because: str | None = None,
     force: bool = False,
+    tool_def: dict[str, Any] | None = None,
+    mode: str = "auto",
 ) -> tuple[LibraryItem, str]:
     """The single write path for new items (role tool, MCP, CLI add, TUI
     form): writes the body, commits, indexes, applies curation. Returns
@@ -179,6 +190,12 @@ async def contribute(
 
     from rework.library.model import Origin, Provenance
 
+    if type_ is ItemType.TOOL and tool_def is not None:
+        from rework.library.tools import validate_tool_def
+
+        problem = validate_tool_def(tool_def)
+        if problem:
+            raise ValueError(problem)
     effective_type = type_
     demotion_reason = ""
     body_to_write = body
@@ -210,8 +227,15 @@ async def contribute(
             origin=Origin.INTERNAL, mission_id=mission_id, role=role, project=project
         ),
         status=requested_status,
+        tool_def=tool_def if type_ is ItemType.TOOL else None,
     )
-    item.status = accept_status(item.type, item.provenance.origin)
+    # a tool is gated by its own permission; the owner can widen it at the gate
+    if item.type is ItemType.TOOL and item.tool_def:
+        item.requires = [f"tool:{item.id}"]
+    # a human adding it themselves (force) is the owner: it goes straight in
+    item.status = (
+        ItemStatus.ACTIVE if force else accept_status(item.type, item.provenance.origin, mode)
+    )
     item.body_path = await _asyncio.to_thread(
         git.write_body, item, body_to_write, f"library: add {item.type.value} {name!r}"
     )
@@ -221,8 +245,11 @@ async def contribute(
     await index.upsert_item(item)
     note = f"contributed: {item.id} [{item.type.value}/{item.status.value}]"
     if item.status is ItemStatus.PROPOSED:
-        note += " (tools are supply chain: the owner must run `rework library "
-        "activate` before any role sees it)"
+        note += (
+            " (waiting for the owner's approval in the Gates tab before other runs see it"
+            + ("; you can use it in this run already" if item.tool_def else "")
+            + ")"
+        )
     if demotion_reason:
         note += (
             f"\nsaved as a report, not a skill: {demotion_reason}. A skill must be a"

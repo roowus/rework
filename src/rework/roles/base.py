@@ -87,6 +87,19 @@ class RoleBuildCtx(BaseModel):
     # including cancellation; nothing else owns "end of run" (ADR 0014).
     closers: list[Callable[[], Any]] = Field(default_factory=list)
 
+    # what this run holds (rework/permissions.py): set by the engine from the
+    # role's defaults, the project's override and grants on the run row
+    permissions: frozenset[str] = frozenset()
+    permission_mode: str = "auto"
+
+    def gated(self, executor: Any) -> Any:
+        """The outermost wrapper every role's tools pass through: the run sees
+        and may call only what its permissions cover."""
+        from rework.permissions import PermissionGate, held
+
+        perms = self.permissions or held(self.run.role)
+        return PermissionGate(executor, perms, store=self.store, run_id=self.run.id)
+
     def make_executor(self, workdir: Path) -> Any:
         """Build a run's executor through the injected factory, defaulting to
         the local jail. Imported here so roles/base stays free of node imports

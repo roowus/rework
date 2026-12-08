@@ -476,6 +476,70 @@ def project_pull(
     typer.echo(f"project files pulled into {path}")
 
 
+@project_app.command("permissions")
+def project_permissions(
+    project_id: str,
+    mode: str | None = typer.Option(
+        None, help="auto (default) | manual (you approve every extra permission) | bypass"
+    ),
+    role: str | None = typer.Option(None, help="set this role's permissions (with --grant)"),
+    grant: str | None = typer.Option(
+        None, help="comma-separated permissions for --role, e.g. read,write (empty: reset)"
+    ),
+) -> None:
+    """Show or set a project's permission mode and per-role permissions."""
+    import json as _json
+
+    from rework.permissions import MODES, defaults_for, known, mode_of
+
+    async def go() -> str:
+        from rework.config import Config, open_store_from_config
+
+        store = await open_store_from_config(Config.from_env())
+        try:
+            p = await store.get_project(project_id)
+            if p is None:
+                raise typer.BadParameter(f"project not found: {project_id}")
+            settings = dict(p.settings or {})
+            if mode is not None:
+                if mode not in MODES:
+                    raise typer.BadParameter(f"mode must be one of {', '.join(MODES)}")
+                settings["permission_mode"] = mode
+            if role is not None:
+                roles = dict(settings.get("permissions") or {})
+                wanted = [x.strip() for x in (grant or "").split(",") if x.strip()]
+                bad = [x for x in wanted if not known(x)]
+                if bad:
+                    raise typer.BadParameter(f"unknown permission(s): {', '.join(bad)}")
+                if wanted:
+                    roles[role] = wanted
+                else:
+                    roles.pop(role, None)
+                settings["permissions"] = roles
+            if mode is not None or role is not None:
+                await store.update_project(p.id, settings=settings)
+        finally:
+            await store.aclose()
+        lines = [f"{p.name}: mode {mode_of(settings)}"]
+        override = settings.get("permissions") or {}
+        for name in ("coder", "auditor", "investigator", "surveyor", "orchestrator"):
+            mine = override.get(name)
+            shown = (
+                ", ".join(mine) if mine else ", ".join(sorted(defaults_for(name))) + " (default)"
+            )
+            lines.append(f"  {name}: {shown}")
+        extra = {
+            k: v
+            for k, v in override.items()
+            if k not in ("coder", "auditor", "investigator", "surveyor", "orchestrator")
+        }
+        if extra:
+            lines.append(f"  other: {_json.dumps(extra)}")
+        return "\n".join(lines)
+
+    typer.echo(asyncio.run(go()))
+
+
 @project_app.command("show")
 def project_show(project_id: str) -> None:
     """One project's full settings."""

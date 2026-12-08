@@ -52,6 +52,7 @@ class OrchestratorWorkspace:
         self._worktree: Path | None = None
         self._base_sha: str | None = None
         self._on_branch: str | None = None
+        self._start_head: str | None = None
         self.dirty = False  # it may have changed files since the last commit
 
     @property
@@ -94,6 +95,8 @@ class OrchestratorWorkspace:
         self._on_branch = source
         # the diff base is the ORIGINAL base of the work (like a revision)
         self._base_sha = str(source_base or base or await head_sha(worktree) or "")
+        # where the worktree started: a later head equal to this is not an edit
+        self._start_head = await head_sha(worktree)
         from rework.roles.builtin.coding import _exclude_junk
 
         await _exclude_junk(worktree)
@@ -161,11 +164,17 @@ class OrchestratorWorkspace:
             author=self.r._git_author,
         )
         if sha is None:
+            # nothing to commit. Only a commit the orchestrator made ITSELF with
+            # its shell counts: the head it started from is the previous
+            # handoff's, not an edit (found live, m-6e185666cff0: running pytest
+            # marked the tree dirty and the head fallback re-recorded the coder's
+            # commit as an "orchestrator edit", so the rail asked for another audit)
             head = await head_sha(wt)
-            sha = head if head and head != self._base_sha else None
+            sha = head if head and head not in (self._base_sha, self._start_head) else None
         self.dirty = False
         if sha is None:
             return None
+        self._start_head = sha
         diff = await diff_base(wt, base=self._base_sha)
         artifact = {
             "kind": "coder_handoff",

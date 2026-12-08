@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from textual.widgets import Input
+from textual.widgets import Input, Static, TextArea
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -6148,3 +6148,55 @@ async def test_priority_is_offered_only_while_a_mission_waits_for_pickup(
         dash.open_mission("m-queued00001")
         await _wait_for(pilot, priority_shown)
         assert priority_shown(), "priority hidden on a PENDING mission"
+
+
+async def test_a_library_gate_shows_the_script_and_takes_who_may_use_it(
+    ids: dict[str, str], env: Path
+) -> None:
+    """Owner decision 2026-11-30: an agent's contribution waits in the Gates
+    tab; the owner sees what it runs and types who may use it (permissions)."""
+    store = await _store(env)
+    try:
+        await store.create_gate(
+            Gate(
+                id="gate-library01",
+                mission_id=ids["running"],
+                kind=GateKind.LIBRARY,
+                question="Add callable tool 'Shout' (l-aaaaaaaaaaaa) to the Library?",
+                spec={
+                    "library_item": "l-aaaaaaaaaaaa",
+                    "requires": ["tool:l-aaaaaaaaaaaa"],
+                    "run": "python3 -c 'print(1)'",
+                },
+            )
+        )
+    finally:
+        await store.aclose()
+    app = _app()
+    async with app.run_test(size=SIZE) as pilot:
+        await _settle(pilot, 0.8)
+        await pilot.press("alt+3")
+        await _settle(pilot)
+        app.query_one("#gate-list", RowList).activate("gate-library01", via_mouse=True)
+        await _settle(pilot, 0.8)
+        shown = str(app.query_one("#gate-diff", Static).render())
+        assert "python3 -c 'print(1)'" in shown and "tool:l-aaaaaaaaaaaa" in shown
+        approve = next(b for b in app.query(Btn) if b.action == "approve")
+        assert "Add to Library" in str(approve.render())
+        area = app.query_one("#gate-text", TextArea)
+        area.text = "read, nonsense"
+        await pilot.click(approve)
+        await _settle(pilot, 0.5)
+        assert any("Unknown permission" in str(n.message) for n in app._notifications), (
+            "an unknown permission is caught before anything is decided"
+        )
+        area.text = "read"
+        await pilot.click(approve)
+        await _settle(pilot, 0.8)
+    store = await _store(env)
+    try:
+        gate = await store.get_gate("gate-library01")
+        assert gate is not None and gate.status.value == "approved"
+        assert (gate.decision or {}).get("requires") == ["read"]
+    finally:
+        await store.aclose()
